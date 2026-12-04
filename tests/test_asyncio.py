@@ -4,7 +4,7 @@ import asyncio
 import unittest
 
 import tinyactors
-from support import APP, Logs, fixture, processors_of
+from support import BOTH, APP, Logs, fixture, processors_of
 
 DOCUMENT = fixture("test_asyncio/echo.python.scxml")
 
@@ -13,7 +13,7 @@ def make(processors=None, **options):
     """A host of system "t" with an I/O processor of type APP (a function
     given for it is its receive), running no image yet."""
     return tinyactors.Host([], system="t", io_processors=processors_of(processors or {APP: lambda send: send.fail()}),
-                           **options)
+                           datamodels=BOTH, **options)
 
 
 def image():

@@ -1,0 +1,7 @@
+<scxml xmlns="http://www.w3.org/2005/07/scxml" datamodel="ecmascript" name="busy" initial="s">
+  <datamodel><data id="n" expr="0"/></datamodel>
+  <state id="s">
+    <transition event="spin"><script>while (true) { n += 1; }</script></transition>
+    <transition event="error.execution"><log label="error" expr="_event.data.reason"/></transition>
+  </state>
+</scxml>

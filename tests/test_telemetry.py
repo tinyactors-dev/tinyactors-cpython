@@ -5,7 +5,7 @@ import asyncio
 import unittest
 
 import tinyactors
-from support import APP, fixture, load, processors_of, text
+from support import BOTH, APP, fixture, load, processors_of, text
 
 DOCUMENT = fixture("test_telemetry/log.python.scxml")
 # A chart that sends `out` to the application's processor at `go`.
@@ -17,7 +17,7 @@ def config(**telemetry):
 
 
 def host_with(handler, clock=None, **telemetry):
-    host = tinyactors.Host([], system="t", config=config(**telemetry), telemetry=handler, clock=clock or tinyactors.SimulatedClock())
+    host = tinyactors.Host([], system="t", config=config(**telemetry), telemetry=handler, clock=clock or tinyactors.SimulatedClock(), datamodels=BOTH)
     with tinyactors.compile_charts([("c.scxml", DOCUMENT)]) as compiled:
         host.add_image(compiled.image)
     return host
@@ -86,7 +86,7 @@ class Telemetry(unittest.TestCase):
         self.assertEqual(got, [])  # no flush interval: only a full staging or the stop
         host.close()
         self.assertIn("traces", [signal for signal, _ in got])
-        decoder = tinyactors.Host([], system="d")
+        decoder = tinyactors.Host([], system="d", datamodels=BOTH)
         self.assertIn("scxml.macrostep go", span_names(decoder, got))
         decoder.close()
 
@@ -97,7 +97,7 @@ class Telemetry(unittest.TestCase):
         host.send(host.spawn(host.chart("c")), "go")
         host.run_until_idle()  # and nothing was left open for the run
         host.close()
-        plain = tinyactors.Host([], system="t")
+        plain = tinyactors.Host([], system="t", datamodels=BOTH)
         with self.assertRaises(tinyactors.TinyactorsError) as raised:
             plain.metrics()
         self.assertEqual(raised.exception.status, "TA_ERROR_STATE")
@@ -143,7 +143,7 @@ class Telemetry(unittest.TestCase):
             got.append(signal)
 
         async def main():
-            async with tinyactors.Host([], system="t", config=config(flushInterval=0), telemetry=handler) as host:
+            async with tinyactors.Host([], system="t", config=config(flushInterval=0), telemetry=handler, datamodels=BOTH) as host:
                 with tinyactors.compile_charts([("c.scxml", DOCUMENT)]) as compiled:
                     host.add_image(compiled.image)
                 host.send(host.spawn(host.chart("c")), "go")
@@ -170,7 +170,7 @@ class TraceSeed(unittest.TestCase):
             traces.append(send.traceparent.split("-")[1])
 
         with tinyactors.Host([], system="t", config=config, io_processors=processors_of({APP: processor}),
-                             clock=tinyactors.SimulatedClock()) as host:
+                             clock=tinyactors.SimulatedClock(), datamodels=BOTH) as host:
             self.assertEqual(repr(config), given, "the caller's config is not changed")
             with tinyactors.compile_charts([("echo.scxml", ECHO)]) as compiled:
                 host.add_image(compiled.image)
@@ -211,7 +211,7 @@ class ApplicationTraces(unittest.TestCase):
             send.answer("reserved")  # a later turn, whose clocks come after the handler
 
         host = tinyactors.Host([], system="t", config={"telemetry": {}}, io_processors=processors_of({APP: processor}),
-                               telemetry=lambda signal, data: got.append((signal, data)))
+                               telemetry=lambda signal, data: got.append((signal, data)), datamodels=BOTH)
         with tinyactors.compile_charts([("front.scxml", front), ("stock.scxml", stock)]) as compiled:
             host.add_image(compiled.image)
         front_session, stock_session = host.spawn(host.chart("front")), host.spawn(host.chart("stock"))
@@ -220,7 +220,7 @@ class ApplicationTraces(unittest.TestCase):
                   traceparent="00-%s-%s-01" % (self.APP_TRACE, self.APP_SPAN))
         host.run_until_idle()
         host.close()  # the last take
-        decoder = tinyactors.Host([], system="d")
+        decoder = tinyactors.Host([], system="d", datamodels=BOTH)
         spans = []
         for signal, data in got:
             if signal == "traces":
@@ -295,7 +295,7 @@ class Stopping(unittest.TestCase):
             state["closing"] = True
             host.close()
 
-        host = tinyactors.Host([], system="t", config=config(flushInterval=0), telemetry=handler, log=log, clock=tinyactors.SimulatedClock())
+        host = tinyactors.Host([], system="t", config=config(flushInterval=0), telemetry=handler, log=log, clock=tinyactors.SimulatedClock(), datamodels=BOTH)
         with tinyactors.compile_charts([("c.scxml", DOCUMENT)]) as compiled:
             host.add_image(compiled.image)
         host.send(host.spawn(host.chart("c")), "go")
@@ -314,7 +314,7 @@ class Stopping(unittest.TestCase):
 
         async def main():
             with self.assertRaises(ConnectionError):
-                async with tinyactors.Host([], system="t", config=config(flushInterval=0), telemetry=handler) as host:
+                async with tinyactors.Host([], system="t", config=config(flushInterval=0), telemetry=handler, datamodels=BOTH) as host:
                     with tinyactors.compile_charts([("c.scxml", DOCUMENT)]) as compiled:
                         host.add_image(compiled.image)
                     host.send(host.spawn(host.chart("c")), "go")
@@ -345,7 +345,7 @@ class Watches(unittest.TestCase):
         got, replies = [], []
         clock = tinyactors.SimulatedClock()
         host = tinyactors.Host([], system="t", config=config(flushInterval=10), telemetry=lambda signal, data: got.append((signal, data)),
-                               clock=clock)
+                               clock=clock, datamodels=BOTH)
         with tinyactors.compile_charts(TWO) as compiled:
             host.add_image(compiled.image)
         a, b = host.spawn(host.chart("a")), host.spawn(host.chart("b"))
@@ -383,7 +383,7 @@ class Watches(unittest.TestCase):
 
         async def main():
             config = {"telemetry": {"flushInterval": 1_000_000}}  # 1 ms: ticks are ns by default
-            async with tinyactors.Host([], system="t", config=config, telemetry=lambda signal, data: got.append((signal, data))) as host:
+            async with tinyactors.Host([], system="t", config=config, telemetry=lambda signal, data: got.append((signal, data)), datamodels=BOTH) as host:
                 with tinyactors.compile_charts(TWO) as compiled:
                     host.add_image(compiled.image)
 

@@ -20,6 +20,8 @@ import tinyactors
 APP = "urn:test:app"
 SCXML = "http://www.w3.org/2005/07/scxml"
 FIXTURES = pathlib.Path(__file__).parent / "fixtures"
+# The datamodels of a host whose tests run charts of either.
+BOTH = {"python": {}, "ecmascript": {}}
 
 # A chart changed and written again keeps SCXML as its default namespace.
 ET.register_namespace("", SCXML)
@@ -79,10 +81,11 @@ def processors_of(processors):
 
 def host_with(documents, processors=None, **options):
     """A host on a simulated clock with one I/O processor of type APP (a
-    function given for it is its receive), the documents compiled into one
-    image."""
+    function given for it is its receive), both datamodels, the documents
+    compiled into one image."""
     options.setdefault("clock", tinyactors.SimulatedClock())
     options.setdefault("config", {"system": {"ticksPerSecond": 1000}})
+    options.setdefault("datamodels", BOTH)
     processors = processors_of(processors if processors is not None else {})
     processors.setdefault(APP, Processor(lambda send: send.fail()))
     with tinyactors.compile_charts(documents) as compiled:

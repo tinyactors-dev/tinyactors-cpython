@@ -12,9 +12,11 @@ tinyactors runs those statecharts as actors. A **host** holds the actors,
 up to millions of them, and runs each one's chart when events reach it.
 The host does no I/O. When an actor sends a message out, logs a line or
 starts a service, the host calls an object or a function you gave it,
-and that does the work. Charts can be written in Python (the `"python"`
-datamodel) or in ECMAScript (run by quickjs), and the values actors
-exchange with your program are ordinary Python objects.
+and that does the work. A chart is portable (`datamodel="ecmascript"`,
+run by QuickJS, a sandbox, with `.mjs` modules of its own) or written in
+Python (`datamodel="python"`, trusted code that calls the modules your
+program gives the host), and the values actors exchange with your
+program are ordinary Python objects.
 
 This package binds the C library: each function and method corresponds
 to calls of the library ([docs/api-map.md](docs/api-map.md) lists them).
@@ -45,8 +47,8 @@ Wheels exist for these platforms:
 
 There is no source distribution, so other platforms and the free-threaded
 interpreters (3.13t, 3.14t) cannot install it yet. Development builds of
-`main` are published as prereleases; once a release is out,
-`pip install --pre tinyactors` installs the newest of them.
+`main` are published as prereleases: `pip install --pre tinyactors`
+installs the newest of them.
 
 ## A first program
 
@@ -76,7 +78,7 @@ class App:                                # an I/O processor: the actors' output
         send.answer("thanks")             # an event back to the sender
 
 with tinyactors.compile_charts([("greeter.scxml", CHART)]) as compiled:
-    host = tinyactors.Host(compiled, system="demo", io_processors={"app": App()},
+    host = tinyactors.Host(compiled, system="demo", datamodels={"python": {}}, io_processors={"app": App()},
                            log=lambda entry: print("log:", entry.text))
 with host:
     greeter = host.spawn("greeter")
@@ -115,6 +117,10 @@ Step by step:
    its handler during a later run, which is why the program calls
    `run_until_idle()` a second time. Under asyncio, `await
    greeter.context()` gives it.
+
+The [chat tutorial](https://github.com/tinyactors-dev/tinyactors/tree/main/tinyactors-cpython/examples/chat-tutorial) goes on from here in five steps: a room,
+users with presence, a workspace that makes the rooms, a status roster,
+and hibernation.
 
 ## How a host runs
 
@@ -157,12 +163,17 @@ refused.
 `compile_dir(path, *, resolver=None)` compiles every `*.scxml` file
 under a directory into one image, each document named by its path under
 the directory, in diagnostics and for a `src` between documents (sorted:
-the first is the default boot chart). A `src` (a `.py`
-helper a chart reads with `<script src>`, a chart it invokes) is read
-from under the directory, relative to the document that names it, and a
-path that leaves the directory, symbolic links included, is refused
-(`ResolveError`, so `CompileError`). Compile once, and give the result to
-any number of hosts:
+the first is the default boot chart). A `src` (a `.py` script or a
+`.mjs` module a chart reads with `<script src>`, a chart it invokes) is
+read from under the directory, relative to the document that names it,
+and a path that leaves the directory, symbolic links included, is
+refused (`ResolveError`, so `CompileError`). `compile_charts(sources,
+resolver=None)` takes the documents as `(name, text)` pairs and a
+resolver, any callable `resolver(base, source) -> str` called at compile
+time for each static `src=` that is not among the sources; it refuses a
+file by raising `ResolveError(message, line=None, column=None)`, which
+the compiler reports at that line and column. Compile once, and give
+the result to any number of hosts:
 
 ```python
 with tinyactors.compile_dir("charts") as compiled:
@@ -188,7 +199,10 @@ time is counted in ticks, at the config's `system.ticksPerSecond`, and
 the binding converts. `host.next_deadline` is the time in seconds until
 the host's next timer, or `None` when there is none. With a
 `SimulatedClock`, `clock.increment(host.next_deadline)` jumps straight to
-the next thing that happens.
+the next thing that happens. `host.now()` reads the host's clock in
+seconds (the simulated clock's time, or a monotonic clock whose zero means
+nothing), the clock its deadlines, `actor_get`'s due times and snapshots
+use; it reads, and advances nothing.
 
 Under asyncio, an input made outside a turn schedules one, so you only
 await `idle()` when you need the effects before going on:
@@ -204,7 +218,8 @@ class App:
 async def main():
     with tinyactors.compile_charts([("greeter.scxml", CHART)]) as compiled:
         image = compiled.image
-    async with tinyactors.Host(image, system="demo", io_processors={"app": App()}) as host:
+    async with tinyactors.Host(image, system="demo", datamodels={"python": {}},
+                               io_processors={"app": App()}) as host:
         host.spawn("greeter").send("hello", {"who": "world"})
         await host.idle()
 
@@ -245,8 +260,8 @@ because `host.send` does the same.
 Two answers say what an actor will do next. `actor_get`'s `timers` lists
 its pending delayed sends (each `<send delay>` not yet due and not
 cancelled), earliest first, each `{"sendid", "event", "due"}`: `due` is
-in seconds on the host's clock (a `float`; on a `SimulatedClock`, the
-clock `SimulatedClock.now` reads), `sendid` is `None` for a send without an id. The
+in seconds on the host's clock (a `float`, on the clock `host.now()`
+reads, so `due - host.now()` is how long is left), `sendid` is `None` for a send without an id. The
 list holds at most 32, and `timersPending` counts them all.
 `actor_state`'s `history` gives, for each history state the actor has
 recorded, its parent state as it would be entered again, in the shape of
@@ -320,70 +335,117 @@ its sender). Without the hook, the driver raises the first exception
 after the turn. A `KeyboardInterrupt` or `SystemExit` always reaches the
 driver.
 
+## Two kinds of chart
+
+A host runs the datamodels its `datamodels=` names, in that order, each
+with its options. Without it a host runs `{"ecmascript": {}}` alone; a
+chart of a datamodel the host does not run is refused when its image is
+added (`UnsupportedError`, naming both).
+
+- **Portable charts** (`datamodel="ecmascript"`) run on QuickJS, a
+  sandbox inside the host: a chart sees only its own variables and the
+  `.mjs` modules it declares with a chart-level `<script
+  src="lib/pricing.mjs"/>`, which the compiler stores in the image and
+  QuickJS loads when the image is added (an `import` between them is
+  resolved in the image). The same chart runs on every binding. Its
+  limits are the datamodel's options: `{"ecmascript": {"max_ops": ...,
+  "memory_limit": ..., "stack_limit": ..., "realm": "shared"}}` (0, the
+  default, is QuickJS's limit; `"shared"`, the default, keeps one
+  context whose builtins every session shares, `"isolated"` gives each
+  session a context of its own, about 54 KB of builtins). Charts from users you do not trust
+  are portable charts on a host that does not run `"python"`.
+- **Python charts** (`datamodel="python"`, the host made with
+  `datamodels={"python": {}}`, or with both) are trusted code: their
+  expressions run in your interpreter, and their logic is in the modules
+  you give the host (`modules=`, below). A `.mjs` declaration refuses a
+  Python chart.
+
+```python
+with tinyactors.compile_dir("charts") as compiled:   # cart.scxml, lib/pricing.mjs, lib/tax.mjs
+    with tinyactors.Host(compiled, system="shop", datamodels={"ecmascript": {"max_ops": 100_000}}) as host:
+        cart = host.spawn("cart")
+```
+
 ## Charts in Python
 
 A `datamodel="python"` chart gets a class of its own, and each actor of
-the chart is an instance of it.
+the chart is an instance of it. Its state lives in `<data>`; its logic
+lives in modules the host gives it (below).
 
 - **The variables** are the instance's slots: the chart's `<data>` ids,
-  and the names a `<foreach>` (`item`, `index`) or a `<script>` outside
-  its functions assigns. The chart declares these names too, as SCXML
-  4.6 and a module's top level do. Each is `None` until set.
+  and the names a `<foreach>` binds (`item`, `index`), which the chart
+  declares too, as SCXML 4.6 has it. Each is `None` until set.
 - **The system variables** `_event`, `_sessionid`, `_name` and
   `_ioprocessors` are read-only. `_event` is an `Event` and stays bound to
   the last event until the next one. `In(state)` is SCXML's `In()`.
 - **Expressions** are compiled once per chart, by a restrictive rewrite,
   into functions of the instance.
+- **A `<script>` is a function body.** Its statements run at each
+  execution; a name it assigns that the chart declares is the session's,
+  any other name is its own, gone when it returns. A `<script
+  src="setup.py">` is the same: the resolver you give the compile call
+  returns the file's text, and the rewrite checks it with the chart's
+  other code when its image is added to a host.
 
 The rewrite allows:
 
 - *in expressions:* literals, arithmetic, comparisons, boolean operations,
   conditional expressions, indexing and slicing, comprehensions and
-  generator expressions, f-strings, calls to the chart's methods and to
+  generator expressions, f-strings, calls to the host's modules and to
   the allowed builtins, and attribute access except to dunder names;
 - *in statements* (in `<script>` and in `.py` files a `src=` names):
-  assignment, plain or augmented, to a variable or to its items or
-  attributes; `if`, `for`, `while`, `pass` and expression statements; and
-  `def` at the top level of a script, which makes a method of the chart;
+  assignment, plain or augmented, to a variable, a name of the script's
+  own, or an item or attribute of either; `if`, `for`, `while`, `pass`
+  and expression statements;
 - *these builtins:* `len`, `min`, `max`, `sum`, `abs`, `round`, `sorted`,
   `reversed`, `enumerate`, `zip`, `range`, `any`, `all`, `isinstance`,
   `hasattr`, `str`, `int`, `float`, `bool`, `list`, `dict`, `tuple`,
   `set`, `frozenset`, `map`, `filter`.
 
-It refuses `import`, `global`, `nonlocal`, `lambda`, `await`, `yield`, the
-walrus (`:=`), `del`, `try`, `raise`, `with` and `class`.
+It refuses `def`, `return`, `import`, `global`, `nonlocal`, `lambda`,
+`await`, `yield`, the walrus (`:=`), `del`, `try`, `raise`, `with` and
+`class`.
 
-An undeclared name, a refused construct, or an assignment to a system
-variable raises `error.execution` in the chart when the expression is
-evaluated, as SCXML requires. In a `.py` file, the same mistakes are
-compile errors at their line.
+In an expression, an undeclared name, a refused construct, or an
+assignment to a system variable raises `error.execution` in the chart
+when the expression is evaluated, as SCXML requires. In a script they
+refuse the chart when its image is added to a host: `UnsupportedError`,
+naming the chart, its file, the `<script>`'s line and the line in its
+text.
 
-**Write logic in `.py` files.** Inside a chart an expression is XML text,
-so `<` is written `&lt;`, `&` is `&amp;`, and a quote inside a quoted
-attribute is `&quot;`. Anything longer than a comparison reads better as
-a method in a `.py` file that the chart names with `<script src>`. The
-file is plain Python, checked by the same rewrite at compile time:
+**Logic in host modules.** A host gets the Python its charts call with
+`modules=`: `Host(..., modules={"pricing": pricing})`, where a module is
+any object (a Python module, a class, a `SimpleNamespace`) whose public
+attributes that are plain functions are its functions, taken once when
+the host is made. An `async def` or a generator is refused with
+`TypeError`: a chart waits for nothing. A chart calls
+`pricing.total(order)`, and the function runs as
+`pricing.total(session, order)`:
 
 ```python
-# rules.py
-def under_limit(tries, limit):
-    return tries < limit
+# pricing.py
+def total(session, items):
+    return sum(item["price"] for item in items) - session.discount
 ```
 
 ```xml
-<script src="rules.py"/>
-...
-<transition event="retry" cond="under_limit(tries, 3)" target="trying"/>
+<assign location="total" expr="pricing.total(items)"/>
 ```
 
-The compiler reads `rules.py` through the resolver you give
-`compile_charts`. A resolver is any callable `resolver(base, source) ->
-str`, for example
-`lambda base, source: pathlib.Path("charts", source).read_text()`. It is
-called at compile time only, for each static `src=` that is not among
-the sources. It refuses a file by raising
-`ResolveError(message, line=None, column=None)`, which the compiler
-reports at that line and column.
+`session` is the evaluating session for the call: `session.discount`
+reads a variable the chart declares, `session.discount = 5` writes one,
+`session.In("open")` is `In()`; `_event` and the system variables are
+passed as arguments instead. Values cross by copy both ways, as between
+actors, and the view refuses every use once the function returned
+(`StaleError`). A module function does not call its host (`StateError`,
+the evaluation's `error.execution`); an awaitable it returns, a module
+the host lacks and a module used as a value (`map(pricing.price, ...)`)
+are the evaluation's `error.execution`. A `<data>` id that is a
+module's name refuses the chart when its image is added. Every chart of
+the host sees every module, and nothing of a module is in a blob, a
+migration or a snapshot. A call costs about 200 ns more than the same
+expression written inline (386 against 185 ns an evaluation, x86_64
+Linux, 4 CPUs, CPython 3.13, 2026-12-04).
 
 **Values do not leak between actors.** What crosses to another actor
 (`<send>` data, `<donedata>`, invoke params, data from the application)
@@ -568,8 +630,8 @@ host = tinyactors.Host(compiled, system="shop", store=store, resident=1000)
   left more, the host takes the coldest past the bound (the CLOCK sweep:
   actors that did not run since the previous sweep), hibernates them and
   saves their blobs. An actor that cannot hibernate now stays resident:
-  one not at rest (events waiting, in a macrostep, an invoked child, a
-  running invocation), or a `"python"` actor holding a value outside the
+  one not at rest (events waiting, in a macrostep, an invoked child
+  chart), or a `"python"` actor holding a value outside the
   value table (a `set`, a `tuple`, an object). A pending delayed send
   stays in the host and wakes its actor when it falls due.
 - **When an event comes for a hibernated actor** (or its delayed send
@@ -601,7 +663,7 @@ application with a policy of its own, are below ("Hibernation by hand").
 | `TinyactorsError` | any other refusal, or a run that faulted | read `error.status` |
 | `MemoryError` naming a pool | the host ran out of a pool its config sized | the host stays usable, and the next run goes on where this one stopped; size the config (below, "Sizing the config") |
 | your handler's exception | a handler raised | the host's `on_handler_error(error, effect)` gets it; without one, the driver raises the first one after the turn |
-| `error.execution`, `error.communication` | inside a chart | handled by the chart, as SCXML defines; when the chart's code failed, `error.execution`'s `_event.data` is `{"reason", "message"}`: `"exception"` with the exception's type and text (`"NameError: name 'x' is not defined"`), `"memory"` for a `MemoryError` (on quickjs, past its memory limit, 1 GiB), and on quickjs `"fuel"` past its `maxOps`; see the core's documentation |
+| `error.execution`, `error.communication` | inside a chart | handled by the chart, as SCXML defines; when the chart's code failed, `error.execution`'s `_event.data` is `{"reason", "message"}`: `"exception"` with the exception's type and text (`"NameError: name 'x' is not defined"`), `"memory"` for a `MemoryError` (on quickjs, past its memory limit, 1 GiB), and on quickjs `"fuel"` past its `max_ops`; see the core's documentation |
 
 `CompileError` and `ResolveError` are subclasses of `TinyactorsError`.
 For example, `host.send(12345, "hello")` to a session that does not exist
@@ -629,10 +691,12 @@ Values that leave the process are encoded by your program (below,
 - **Charts are trusted code, and the rewrite is not a sandbox.** It keeps
   a chart inside SCXML's scope rules and nothing more. A chart in Python
   runs in your interpreter, cannot be preempted in the middle of an
-  expression, and nothing limits its memory. quickjs, by contrast, has an
-  operation limit (1,000,000 interrupt checks an evaluation) and its own
-  allocator, limited to 1 GiB for the host's engine, every actor
-  together: an evaluation that allocates past it ends in
+  expression, and nothing limits its memory. A host for charts you do
+  not trust runs `"ecmascript"` alone: QuickJS, by contrast, has an
+  operation limit (`max_ops`; by default 10,000 interrupt checks an
+  evaluation, about 10^8 operations) and its own allocator
+  (`memory_limit`; by default 1 GiB for the host's engine, every actor
+  together): an evaluation that allocates past it ends in
   `error.execution` with reason `"memory"`, and the process goes on.
 - **Python values lie outside the host's allocator.** The host, its
   tables and its scratch memory are allocated with `PyMem_RawMalloc`. The
@@ -647,8 +711,12 @@ Values that leave the process are encoded by your program (below,
 
 ## Example applications
 
+[The chat tutorial](https://github.com/tinyactors-dev/tinyactors/tree/main/tinyactors-cpython/examples/chat-tutorial) builds a chat in
+five steps, each a program you can run: a room, users with presence, a
+workspace that makes the rooms, a status roster, and hibernation.
+
 [examples/chat](examples/chat/) is a chat server: workspaces, rooms and
-connections as actors, charts with `.py` helpers, one I/O processor per
+connections as actors, charts whose logic is host modules, one I/O processor per
 external system (the sockets, an SQLite database, direct messages) and a
 `Spawner`, with hibernated workspaces and rooms in a store. Its README
 says where each of the three ways of "Sending to an actor that is not
@@ -787,7 +855,7 @@ returns its blob (save it in the host's store, which loads it when an
 event comes); **`host.wake(session, blob)`** brings one back.
 
 **Plan the capacity up front.** A hibernated actor keeps its slot and its
-session's record in the host (about 64 B), so `system.maxActors` counts
+session's record in the host (81 B), so `system.maxActors` counts
 every actor. Instance and string memory are needed for the resident ones
 only. Left to grow, a segment grows the pool that ran out, by a quarter of its
 region when that is at most 16 times the pool, and its instance memory
@@ -869,7 +937,7 @@ SQLite (below, "Performance").
 `host.snapshot() -> bytes` copies the whole host into one blob: every
 segment's memory (actors, queues, timers, the hibernated actors'
 records), both datamodels' sessions and payloads, the images, the system
-id and the host's time. `tinyactors.Host.restore(snapshot, charts, system=..., ...)`
+id and the host's time, read at the call. `tinyactors.Host.restore(snapshot, charts, system=..., ...)`
 creates a new host running it. Pass what `Host(...)` takes: the system
 the snapshot was taken with (its id is checked), its config (its I/O
 processors and tick rate are not in the snapshot), and the handlers.
@@ -877,7 +945,11 @@ processors and tick rate are not in the snapshot), and the handlers.
 and the others are added as new versions, ready for `host.migrate`. Every session id
 stays the same, and the host's clock goes on from the snapshot's time,
 whatever clock reads it: a new `SimulatedClock`, or the real clock in
-another process or on another machine.
+another process or on another machine. `host.now()` reads that clock: a
+journal of the inputs that came after a snapshot records it with each, and
+a replay on a restored host on a `SimulatedClock` moves the clock to each
+reading (`clock.increment(entry_time - host.now())`) before it gives the
+input.
 
 ```python
 blob = host.snapshot()                    # quiescent: not from a handler
@@ -916,25 +988,67 @@ host = tinyactors.Host.restore(blob, compiled, system="shop", config=config, log
 
 ### Memory
 
-Measured with `mise run measure`: 10,000 actors of one chart with three
-`<data>`, resident and idle, every pool sized for them and tracing off;
-then again after one event to each actor, which keeps its `_event` until
-the next one (2026-10-15; x86_64 Linux, 4 CPUs, CPython 3.13.16 with the
-GIL):
+The [memory program](https://github.com/tinyactors-dev/tinyactors/tree/main/tinyactors-cpython/examples/memory) measures what one more actor, message and
+delayed send costs in a process: its resident memory, the host
+included, and what of it each part accounts for: the core's reservation
+and use, what the host allocates beside its regions, and quickjs's heap.
+Run it for your interpreter, datamodel, chart and data:
 
-| datamodel | resident per actor | traced per actor | core's region per actor | resident after one event | region after one event |
+```sh
+python examples/memory/main.py --counts 1000000 --datamodel python
+```
+
+One run of it (2026-11-25; Intel Xeon @ 2.10GHz, 4 CPUs, 16 GiB, Linux;
+CPython 3.13.18 with the GIL; a counter chart with one `<data>`,
+messages of `{"text": "hello"}`, tracing on). The hibernated row keeps
+at most 1000 actors resident and the rest in a store. At a million,
+what the parts account for (the core's reservation, what the host
+allocates beside it, 0 B per thing in a host sized up front, and
+quickjs's heap) and what the process holds more for each thing:
+
+| datamodel | | actor, started | actor, after an event | actor, hibernated | message waiting | delayed send pending |
+|---|---|---|---|---|---|---|
+| `"python"` | accounted | 196 B | 196 B | 82 B | 106 B | 151 B |
+| `"python"` | process | 408 B | 714 B | 85 B | 325 B | 370 B |
+| quickjs | accounted | 796 B | failed | 82 B | 284 B | 329 B |
+| quickjs | process | 1023 B | failed | 85 B | 305 B | 354 B |
+
+On the `"python"` datamodel an actor's variables and a message's data
+are Python objects, which only the process column sees. The `"python"`
+datamodel's process column, by population:
+
+| | 10,000 | 100,000 | 1,000,000 | 2,000,000 | 4,000,000 |
 |---|---|---|---|---|---|
-| `"python"` | 387 B | 188 B | 268 B | 571 B | 268 B |
-| quickjs | 1066 B | — | 268 B | 1500 B | 268 B |
+| per actor, started | 315 B | 349 B | 408 B | 408 B | 408 B |
+| per actor, after an event | 621 B | 655 B | 714 B | 714 B | 714 B |
+| per actor, hibernated | 100 B | 82 B | 85 B | 83 B | 83 B |
+| per message waiting | 338 B | 358 B | 325 B | 325 B | 325 B |
+| per delayed send pending | 402 B | 405 B | 370 B | 370 B | 370 B |
 
-"Traced" is what tracemalloc sees: the sessions' Python objects and the
-binding's rows (including an 8 B array of the measuring harness). After
-an event, a `"python"` session keeps one more object, its `_event`
-(about 100 B). Its name, invoke id, origin and origin type are strings
-that the chart or the host holds once for every session. With the pools
-sized, the region does not grow after the events. Left at its default
-`maxEvents` (256), quickjs's region grows its event pool as the actors'
-last events fill it: an event and a trace context per actor.
+Each row's data, at every population and on both datamodels, with every
+part, is in
+[the run's CSV](https://github.com/tinyactors-dev/tinyactors/blob/main/tinyactors-cpython/examples/memory/results/2026-11-25.csv), for a chart of your own.
+
+- **A started actor** holds its variables in Python's heap (on the
+  `"python"` datamodel) or in quickjs's, and its records in the core:
+  196 B reserved for this chart at a million (81 B, its instance and its
+  strings), 179 B of it used.
+- **After an event** an actor keeps that event as `_event` until the
+  next one: on the `"python"` datamodel one more object with its data.
+- **A hibernated actor** uses 81 B of core records (the reservation is
+  81 B to 83 B), and its blob is in your store (145 B on the `"python"` datamodel, 147 B on
+  quickjs, for this chart).
+- **A message** costs 106 B in the core (57 B with tracing off) and its
+  data. **A delayed send** holds its message until it falls due: 151 B
+  in the core (102 B with tracing off).
+- **quickjs** keeps every actor's variables in its own heap, limited to
+  1 GiB for the host's engine, which the Python binding does not let you
+  change. It holds about a million started actors of this chart, 600 B
+  each: at a million, the events after them did not fit, and at two
+  million the actors did not (the rows marked failed). Keep a larger quickjs population hibernated, or use
+  the `"python"` datamodel. `host.quickjs_heap_bytes` reads the heap
+  now, and `host.quickjs_heap_blocks` the blocks it is in, each with the
+  C library's header of 16 B beside it.
 
 #### Sizing the config
 
@@ -948,7 +1062,7 @@ services benchmark's 200,000 actors from 269 MB to 50 MB. The core's
 these matter most:
 
 - **`maxActors`:** every actor, resident or hibernated (a hibernated one
-  costs about 58 B of region), with some room.
+  uses 81 B of region), with some room.
 - **`instanceBytes` and `stringBytes`:** for the resident actors only, at
   what their charts use (128 B and 16 B per actor for the benchmarks'
   charts). Left out, they are derived from `maxActors`, which counts the
@@ -968,78 +1082,82 @@ these matter most:
 ### Performance
 
 Each benchmark below is a program in `tools/`, run with `mise run
-<name>`, that checks its own results. Every run here was one run, on
-2026-10-15, on x86_64 Linux with 4 CPUs and CPython 3.13.16 with the GIL,
-with each config sized for its work ("Sizing the config").
+<name>`, that checks its own results. Every run here was one run, alone
+on the machine, on 2026-11-20 (Intel Xeon @ 2.10GHz, 4 CPUs, 16 GiB,
+Linux; CPython 3.13.18 with the GIL), with each config sized for its work
+("Sizing the config"). Each run's log is in `tools/results/2026-11-20/`
+in the repository. The root `AGENTS.md` ("Published numbers") says when
+to run them again.
 
-**Hibernation** (`stress`): two million actors of a counter chart, at
-most 1000 resident, the rest in SQLite. 200,000 events go to actors drawn
-at random, so nearly every event wakes one from the store and the sweep
-sends another back. Every actor's count matched the events it was sent,
-and after every eviction at most 1000 actors were resident.
+**Hibernation** (`mise run stress`): two million actors of a counter
+chart, at most 1000 resident, the rest in SQLite. 200,000 events go to
+actors drawn at random, so nearly every event wakes one from the store
+and the sweep sends another back. Every sampled actor's count matched
+the events it was sent, and after every turn at most 1000 actors were
+resident.
 
 | datamodel | populate (spawn and hibernate 2,000,000) | 200,000 events (woken, swept back) | peak resident | core's region | SQLite file |
 |---|---|---|---|---|---|
-| `"python"` | 15.8 s (126,000 a second) | 14.7 s (13,600 a second; 199,869 wakes) | 164 MB (82 B per actor) | 115 MB (58 B per actor) | 355 MB |
-| quickjs | 25.9 s (77,000 a second) | 17.3 s (11,500 a second; 199,869 wakes) | 165 MB (82 B per actor) | 115 MB (58 B per actor) | 409 MB |
+| `"python"` | 30.1 s (66,500 a second) | 11.2 s (17,900 a second; 199,868 wakes) | 215 MB (107 B per actor) | 164 MB (82 B per actor) | 378 MB |
+| quickjs | 32.5 s (61,600 a second) | 12.3 s (16,200 a second; 199,868 wakes) | 216 MB (108 B per actor) | 164 MB (82 B per actor) | 409 MB |
 
-**Migration** (`migration`): 2,000,000 actors of a counter chart on
-SQLite, at most 1000 resident, moved to version 2 while 200,000 events
-go to actors drawn at random. It checks every sampled actor's count and
-version, that the migration left no actor behind, that version 1's
-segment retired, and the resident bound after every eviction.
+Populating slows as the population grows: each half million took longer
+than the one before (2.8 s, then 4.9 s, 8.8 s and 13.6 s on the
+`"python"` datamodel). After each turn the host's sweep looks for the
+actors to hibernate over every actor's slot, the hibernated ones
+included. Events to a population that exists do not slow.
 
-| datamodel | populate (2,000,000, 200,000 events) | migrate, live (200,000 events meanwhile) | woken from SQLite | peak resident | core's region (both versions, then after) | SQLite file |
+**Migration** (`mise run migration`): 2,000,000 actors of a counter
+chart on SQLite, at most 1000 resident, moved to version 2 while 200,000
+events go to actors drawn at random. It checks every sampled actor's
+count and version, that the migration left no actor behind, that version
+1's segment retired, and the resident bound after every turn.
+
+| datamodel | populate (2,000,000, 200,000 events) | migrate, live (200,000 events meanwhile) | loaded from SQLite | peak resident | core's region (both versions, then after) | SQLite file |
 |---|---|---|---|---|---|---|
-| `"python"` | 59.9 s | 129.7 s (15,400 actors a second) | 2,218,199 | 473 MB (237 B per actor) | 230.9 MB, then 115.5 MB (58 B per actor) | 556 MB |
-| quickjs | 71.1 s | 153.3 s (13,000 actors a second) | 2,218,199 | 475 MB (238 B per actor) | 230.9 MB, then 115.5 MB | 756 MB |
+| `"python"` | 38.6 s | 152.2 s (13,100 actors a second) | 3,688,619 | 619 MB (310 B per actor) | 328.5 MB, then 164.3 MB (82 B per actor) | 601 MB |
+| quickjs | 46.7 s | 169.3 s (11,800 actors a second) | 3,688,619 | 620 MB (310 B per actor) | 328.5 MB, then 164.3 MB | 807 MB |
 
 A run costs the migration one quantum of actors however many it waits
-for, so its time grows with the population. At 500,000 actors on the
-`"python"` datamodel it took 13.6 s, against 74.9 s when the migration
-went over everything it waited for in every run. The peak is the migration's: both
-versions' regions until version 1 retires, plus the migration's map of
-the sessions it waits for (at most a quarter full after it is rebuilt).
+for. The peak is the migration's: both versions' regions until version 1
+retires, plus the migration's map of the sessions it waits for.
 
-**Snapshots** (`snapshot`): a deploy rehearsed on a copy of a live host.
-The live host has its population on SQLite as in the hibernation
-benchmark, 200,000 events, a delayed send for every resident actor, and
-half of those paying through an invoked payment service that has not
-answered. Its snapshot is written to a file, its store copied, and a copy
-restored from the file with a stand-in payment service, which gets every
-payment in flight again (`restored`, with its amount) and declines it.
-The copy must snapshot to the same bytes before it runs. Then it adds
-version 2 and migrates every actor, waking the hibernated ones a batch at
-a time, with 200,000 events meanwhile, while the live host goes on with
-200,000 events of its own. Both hosts' sampled actors must hold every
-count, delayed send and payment: the copy's on version 2 and declined,
-the live host's on version 1 and still paying. The copy must never reach
-the real service. Both hosts ran in one process.
+**Snapshots** (`mise run snapshot`): a deploy rehearsed on a copy of a
+live host. The live host has its population on SQLite as in the
+hibernation benchmark, 200,000 events, a delayed send for every resident
+actor, and half of those paying through an invoked payment service that
+has not answered. Its snapshot is written to a file, its store copied,
+and a copy restored from the file with a stand-in payment service, which
+gets every payment in flight again (`restored`, with its amount) and
+declines it. Then the copy adds version 2 and migrates every actor with
+200,000 events meanwhile, while the live host goes on with 200,000
+events of its own. Both hosts' sampled actors must hold every count,
+delayed send and payment, and the copy must never reach the real
+service. Both hosts ran in one process.
 
 | datamodel | actors | resident | snapshot | snapshot time | restore time | migrating the copy | peak resident, both hosts | every actor right |
 |---|---|---|---|---|---|---|---|---|
-| `"python"` | 2,000,000 | 1000 | 116.1 MB (58 B per actor) | 0.14 s | 0.12 s | 145 s | 652 MB | yes |
-| quickjs | 2,000,000 | 1000 | 116.2 MB | 0.14 s | 0.13 s | 172 s | 654 MB | yes |
-| `"python"` | 100,000 | all | 56.6 MB (566 B per actor) | 0.66 s | 0.53 s | 22.3 s | 427 MB | yes |
-| quickjs | 100,000 | all | 64.0 MB (640 B per actor) | 3.43 s | 1.29 s | 21.6 s | 684 MB | yes |
+| `"python"` | 2,000,000 | 1000 | 164.9 MB (82 B per actor) | 0.11 s | 0.11 s | 163.9 s | 843 MB | yes |
+| quickjs | 2,000,000 | 1000 | 164.9 MB (82 B per actor) | 0.11 s | 0.11 s | 172.5 s | 837 MB | yes |
+| `"python"` | 100,000 | all | 60.1 MB (601 B per actor) | 0.46 s | 0.30 s | 2.1 s | 440 MB | yes |
+| quickjs | 100,000 | all | 63.7 MB (637 B per actor) | 1.10 s | 0.74 s | 2.9 s | 630 MB | yes |
 
-A snapshot is mostly the region, as the config sized it: before the
-benchmark's config was sized for the work, the same 100,000 resident
-actors made a 372 MB snapshot and a 1761 MB peak. Migrating 2,000,000
-mostly hibernated actors is the store's work: each is woken, moved and
-hibernated again (2,018,332 wakes, events included).
+A snapshot is mostly the region, as the config sized it. Migrating the
+copy is the store's work: each hibernated actor is loaded, moved and
+hibernated again (3,688,619 loads from the copy's store, events
+included).
 
-**Invoked services** (`services`): 200,000 actors, each with a counter
-service, make 1,000,000 round trips (actor, service, actor). Then a third
-finish with done data, a third are cancelled, and the rest keep their
-service. It checks every pong and every done datum, that every cancelled
-service was stopped exactly once and no other was, and that the host
-holds only the services still running.
+**Invoked services** (`mise run services`): 200,000 actors, each with a
+counter service, make 1,000,000 round trips (actor, service, actor).
+Then a third finish with done data, a third are cancelled, and the rest
+keep their service. It checks every pong and every done datum, that
+every cancelled service was stopped exactly once and no other was, and
+that the host holds only the services still running.
 
 | datamodel | start 200,000 invocations | 1,000,000 round trips | end (done, cancel) | peak resident | core's region |
 |---|---|---|---|---|---|
-| `"python"` | 3.1 s (64,000 a second) | 38.3 s (26,000 a second) | 4.5 s | 408 MB (2041 B per actor and service) | 50 MB (251 B per actor) |
-| quickjs | 5.0 s (40,000 a second) | 62.6 s (16,000 a second) | 5.9 s | 711 MB (3553 B per actor and service) | 62 MB (309 B per actor) |
+| `"python"` | 1.3 s (156,000 a second) | 7.9 s (127,000 a second) | 0.9 s | 406 MB (2031 B per actor and service) | 54.6 MB (273 B per actor) |
+| quickjs | 1.8 s (108,000 a second) | 12.8 s (78,000 a second) | 1.1 s | 676 MB (3378 B per actor and service) | 66.1 MB (330 B per actor) |
 
 ## Wire format
 
@@ -1159,7 +1277,7 @@ how to use it.
 | `compile_dir(path, *, resolver=None) -> Compiled` | compiles every `*.scxml` under a directory, its `src` files read from under it |
 | `compile_charts(sources, resolver=None) -> Compiled` | compiles `(name, text)` pairs into one image; raises `CompileError` |
 | `Compiled.image`, `.diagnostics`, `.close()` | the image's bytes, copied at the first read; the warnings and notes; a context manager |
-| `Host(charts, *, system, io_processors, config, clock, store, resident, log, telemetry, services, transport, on_done, on_error, on_handler_error, migrated, migration_done)` | a host running the images, with its processors and handlers; a context manager for `with` and `async with` |
+| `Host(charts, *, system, io_processors, config, clock, store, resident, log, telemetry, services, transport, on_done, on_error, on_handler_error, migrated, migration_done, datamodels, modules)` | a host running the images, with its processors and handlers, the datamodels it registers (`{"ecmascript": {}}` without `datamodels`) and the modules its `"python"` charts call; a context manager for `with` and `async with` |
 | `system` | the host's system id |
 | `spawn(chart, name=None, params=None, traceparent=None) -> Actor` | starts an actor of a chart (a name, or a `ChartRef`) |
 | `actor(session, name or address) -> Actor`, `await actors(chart=None)` | a live actor; the live actors |
@@ -1168,7 +1286,7 @@ how to use it.
 | `send(target, event, data=None, *, sendid=None, traceparent=None, origin=None)` | gives an actor an event; `target` is a session, an `Actor` or a local address |
 | `send_many([(target, event, data, traceparent), ...]) -> accepted` | many sends in one call; returns how many were accepted |
 | `terminate(session)` | ends an actor |
-| `run_until_idle()`, `await idle()`, `next_deadline` | the drivers (above, "Drivers and time") |
+| `run_until_idle()`, `await idle()`, `next_deadline`, `now()` | the drivers and the host's clock (above, "Drivers and time") |
 | `actor_state`, `actor_context`, `actor_list`, `actor_get`, `host_stats`, `host_config` | typed methods (above, "Typed methods") |
 | `MemoryStore()`, `SQLiteStore(path)` | stores of hibernated actors' blobs, for `store=` |
 | `close()`, `closed` | frees the host |
@@ -1197,6 +1315,8 @@ how to use it.
 | `Address(text)`, `.system`, `.session`, `.name`, `Address.from_name`, `Address.from_session` | addresses as values, read and written by the core's parser |
 | `encode(value) -> bytes`, `decode(data)` | the value table's CBOR |
 | `decode_traces(data)` | the spans of an OTLP traces request, without a host |
+| `mcp_tools()` | the MCP tool catalog of the core this module was built with, as JSON text: what `tinyactors_mcp` (`mcp/`) serves |
+| `read_snapshot(data)` | a snapshot read by core's readers without a host: its actors, their states, mailboxes and delayed sends, its charts, the spans its journal kept |
 
 ## Building from source
 

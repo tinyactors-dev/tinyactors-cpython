@@ -111,8 +111,9 @@ Decided by the maintainer (2026-10-13); every item is in
 - **`tinyactors.Host(charts, *, system, io_processors=None, config=None,
   clock=None, store=None, resident=None, log=None, telemetry=None,
   services=None, transport=None, on_done=None, on_error=None,
-  on_handler_error=None, migrated=None, migration_done=None)`** (the
-  maintainer, 2026-11-19, changed in place). `charts` is a `Compiled`,
+  on_handler_error=None, migrated=None, migration_done=None,
+  datamodels=None, modules=None)`** (the maintainer, 2026-11-19, changed
+  in place; `datamodels` and `modules`, 2026-12-03). `charts` is a `Compiled`,
   an image's bytes (any buffer) or a list of them, each added with
   `ta_host_add_image` in order at creation. `system` is the config's
   `systemID` (passed to core as given: core checks it; `None` leaves it
@@ -121,6 +122,38 @@ Decided by the maintainer (2026-10-13); every item is in
   `systemID` or `ioProcessors`; the config's `ioProcessors` are made from
   `io_processors` in its order (support.py's `host_config`), a system id
   of `"tinyactors-ask"` refused (reserved for `ask`'s replies).
+  **`datamodels`** is the datamodels the host registers, in its order,
+  each name with its options (support.py's `datamodels_of`):
+  `{"ecmascript": {"max_ops", "memory_limit", "stack_limit", "realm":
+  "shared" | "isolated"}, "python": {}}`, the first
+  `ta_datamodel_ecmascript_config`'s fields (0: core's default); absent,
+  `{"ecmascript": {}}` alone. An unknown name or option is a `TypeError`,
+  a value out of range a `ValueError`. It is the sandbox's boundary: a
+  host that does not name `"python"` runs no Python chart code, and a
+  chart whose datamodel the host lacks is refused when its image is added
+  (core's message, naming both). `Host.restore` takes the datamodels the
+  snapshot was taken with, in their order (core numbers a payload's
+  datamodel by its place), else `ValueError`.
+  **`modules`** is `{name: module}`, the logic `"python"` charts call
+  (support.py's `modules_of`): a module is any object whose public
+  attributes that are plain functions are its functions, taken once at
+  creation; an `async def`, a generator, or a name a chart cannot call by
+  (not an identifier, a keyword, a leading `_`, a builtin the rewrite
+  allows, `In`) is a `TypeError`. A chart's `pricing.total(x)` is
+  rewritten to `_ta_call(_ta_s, "pricing", "total", x)`, a C function of
+  the host's namespace (`ta_python_module_call`, `expressions.c`) that
+  calls `total(view, x)`: the view a `SessionView` of the evaluating
+  session (not exported) that reads and writes the chart's declared
+  variables, each value copied (`ta_python_value_copy`, an `Event`
+  shared), offers `In`, and refuses every use once the call returned
+  (`StaleError`); the arguments and the result are copied as between
+  actors. While it runs, `host->calling` makes every call of the host a
+  `StateError`; an awaitable result, a module the host lacks or a module
+  used as a value is the evaluation's `error.execution`. Every chart of
+  the host sees every module; a `<data>` id that is a module's name
+  refuses the chart at attach; nothing of a module is in a blob, a
+  migration or a snapshot, and `Host.restore` takes `modules` as
+  `Host(...)` does.
   Everything is per host: the config (written as CBOR into the
   call's arena for `ta_host_create`), the handlers and the clock. A host
   has no resolver ("The resolver"). No global configuration (no
@@ -237,8 +270,8 @@ Decided by the maintainer (2026-10-13); every item is in
   (`ta_compile_options.resolve`) for every static `src`, and an invoked
   chart it fetches is compiled into the same image. **A resolver refuses
   by raising `tinyactors.ResolveError(message, line=None,
-  column=None)`**; a `SyntaxError` it raises, or the rewrite's own
-  refusal of a `.py` file, is converted with its `lineno` and `offset`.
+  column=None)`**; a `SyntaxError` it raises is converted with its
+  `lineno` and `offset`.
   The extension fills `ta_resolve_error` from it, the message's UTF-8
   copied into the compilation's scratch arena (`request->scratch`), and
   the compiler reports it as a diagnostic of the resolved file, at that
@@ -259,11 +292,21 @@ Decided by the maintainer (2026-10-13); every item is in
   (`ta_host_post`, `REPLY`, `NOTIFICATION`).
 - **`.py` sources through `src`.** A chart writes `<script
   src="reader.py"/>`: a Python file, free of XML's whitespace and
-  escaping, whose top-level `def`s become the chart's methods. The
-  resolver runs the same restrictive rewrite on a `.py` file as it
-  resolves it ("The "python" datamodel"), so a refused construct or an
-  unknown name is a `CompileError` at its line in `reader.py`, at compile
-  time.
+  escaping, holding a script's statements (a function body, as an inline
+  `<script>`), not definitions: a `def` is refused. The compiler stores
+  the text in the image like an inline script's; the rewrite checks it
+  with the chart's other code at `chart_attach`, so a refused construct
+  refuses the chart when its image is added (`UnsupportedError`, naming
+  the chart, its file, the script's line and the line in its text).
+- **Portable modules are not a `"python"` chart's.** A chart-level
+  `<script src="x.mjs">` is compiled into the image's module table and
+  declared with `TA_EXPRESSION_MODULE`; the `"python"` datamodel refuses a
+  chart that declares one at `chart_attach` ("a `.mjs` file is a portable
+  module of an `"ecmascript"` chart; a `"python"` chart gets its modules
+  from the host's `modules`"). QuickJS loads them for an `"ecmascript"`
+  chart; the binding does nothing for them
+  (`tests/test_modules.py`, the portable-modules fixture of
+  `tinyactors-core/tests/run/`).
 - **I/O processors are objects** (2026-11-19): `io_processors={type:
   processor}`, each with `receive(send)` (an `async def` allowed) and an
   optional `location` for its config entry; a plain function is refused
@@ -433,10 +476,10 @@ Decided by the maintainer (2026-10-13); every item is in
   of `session`, `invokeid` (`SENDID`), `type`, `src` (`TARGET`), `data`
   (the payload's value), `traceparent`; the type, src and invokeid are
   interned, shared by a population. What the handler returns is the
-  service, kept in a dict on the host keyed by core's (`SEGMENT`,
-  `TOKEN`), as bindings.md says: no table of invoke ids.
+  service, kept in a dict on the host keyed by core's `INVOCATION`
+  id, as bindings.md says: no table of invoke ids.
   **`invocation.send_back(event, data=None)`** is `ta_host_send` with
-  `TA_EVENT_IN_FROM_INVOKE` and the token, **`invocation.done(data=None)`**
+  `TA_EVENT_IN_FROM_INVOKE` and the id, **`invocation.done(data=None)`**
   with `TA_EVENT_IN_INVOKE_DONE` (the service is dropped then); both
   refuse with `TA_ERROR_STALE` once it ended. A `TA_EFFECT_SEND` with
   `IO_PROCESSOR` `TA_NIL` goes to the service's **`receive(send)`**
@@ -445,7 +488,7 @@ Decided by the maintainer (2026-10-13); every item is in
   handler that raises: `ta_host_send` with
   `TA_EVENT_IN_ERROR_COMMUNICATION` to the invoker, and a handler's
   exception is raised after the turn (no handler raises nothing: a chart
-  picks the type); none when an UNINVOKE of the same token follows
+  picks the type); none when an UNINVOKE of the same invocation follows
   in the open batch (cancelled in the run that started it). A failed
   start stays as an entry marked failed, so each send to it gets
   `ERROR_COMMUNICATION` with its sendid, until the UNINVOKE (no `stop`).
@@ -482,6 +525,36 @@ Decided by the maintainer (2026-10-13); every item is in
   parser reads (`ta_address_parse`; decision 5), so neither the binding
   nor the application parses the grammar. No peers, envelopes or routes:
   the transport, the wire encoding and trust are the application's.
+- **`tinyactors.read_snapshot(data) -> Snapshot`** (`src/snapshot.c`) reads
+  a pack of this build without a host, over core's snapshot reader
+  (`tinyactors-core/docs/snapshot-requests.md`): the reader made in a
+  `bytearray` of its size (`ta_host_snapshot_reader_size`, `_open`: the
+  pack copied and each live segment's region read into it), private to
+  the `Snapshot` and never resized. **`snapshot.request(method,
+  params=None)`** is `ta_host_snapshot_reader_request` in core's shapes,
+  its working memory through the binding's allocator for the call
+  (`ta_python_snapshot_answer` in `src/host.c`, beside
+  `ta_python_trace_history`); the MCP server's snapshot tools forward to
+  it. The other methods mirror core's readers a segment at a time over
+  it, in Python's shapes (snake_case keys and names): `actors`, `actor`,
+  `configuration`, `mailbox`, `timers`, `stats`, `charts`, `trace_kept`,
+  `traces`. Test: `tests/test_read_snapshot.py`.
+- **The MCP server, `tinyactors_mcp`** (`mcp/`, a package of its own,
+  opt-in, with no native code): the same server as Node's `@tinyactors/mcp`
+  (docs/adr/0021 in the repository root), over this module's public API
+  and the MCP SDK (`mcp`, pinned in `mcp/uv.lock`) only. Its tools are
+  core's catalog, which the build embeds (`build/generated/mcp_tools.inc`)
+  and the module's public **`tinyactors.mcp_tools()`** returns as JSON
+  text (Node's `@tinyactors/node/mcp-tools.json`), so the server and the
+  module come from one release; it is data, not a core call, so it has no
+  row in `docs/api-map.md`, as Node's export has none; it forwards a `snapshot` tool to
+  `snapshot.request` and a `host` tool to the typed method of its request,
+  and writes the binding operations (`tinyactors-core/mcp/README.md`): the
+  tap over the host's keywords, copies restored with stand-ins and driven
+  synchronously on a simulated clock, compile, deploy, send, `ask`,
+  terminate. `mise run test` syncs its environment (`uv sync --frozen`),
+  runs `mcp/tests/` and the MCP suite (`tinyactors-test/docs/mcp.md`)
+  against `mcp/tests/fixture.py`. Not packed or published yet.
 - **`log=handler(entry)`** gets this host's `<log>` lines
   (`TA_EFFECT_LOG`) as thin views of `(session, label, text)`, no chart
   (decided 2026-10-13). Without a handler, the lines are discarded.
@@ -539,7 +612,7 @@ static void ta_python_drain(ta_python_host *host) {         /* one batch at a ti
 static ta_python_next ta_python_turn(ta_python_host *host) {
     ta_python_drain(host);                                  /* what inputs and posts appended:
                                                                a pending reply needs no run */
-    ta_host_advance_time(host->h, ta_python_now(host));     /* ta_host_time: ticks at host.config's
+    ta_host_advance_time(host->h, ta_python_now(host));     /* ta_system_time: ticks at host.config's
                                                                rate, wall ns */
     for (;;) {
         ta_run run = ta_host_run(host->h, TA_PYTHON_BUDGET); /* bounded: fuel per call */
@@ -563,7 +636,7 @@ static ta_python_next ta_python_turn(ta_python_host *host) {
 ```
 
 `ta_run` and the statuses are `tinyactors-core/include/tinyactors/system.h:196-218`,
-`ta_host_time` is `host.h:205-208`. `ta_host_run` refuses while a batch
+`ta_system_time` is `system.h`'s. `ta_host_run` refuses while a batch
 is open (`TA_RUN_FAULT`, detail `TA_ERROR_STATE`), which the drain before each run rules out. There is no nested
 drain: Python code a handler runs may call the `Host` to add inputs, post
 or read views; it never takes or acks.
@@ -579,7 +652,11 @@ or read views; it never takes or acks.
 - **Time in the API is seconds** (an `int` or a `float`), converted
   with the config's `ticksPerSecond`: `next_deadline`, `migrate`'s
   `timeout`, `SimulatedClock.increment` and `.now` (2026-10-15, the API
-  review). Ticks stay inside the extension.
+  review), and **`host.now()`**, the host's clock as it reads now (a
+  `SimulatedClock`'s time or `ta_runtime_now_ns`, with a restored host's
+  offset), advancing nothing, as Node's `host.now()` in seconds (the
+  maintainer, 2026-11-28: an oversight here; a journal replayed on a
+  restored host needs it). Ticks stay inside the extension.
 - **Both clocks before every run**, and at creation and before an input
   that depends on them (spawn, deliver, every typed method: a
   `trace.watch` ends at a time of the host's clock), and with an encoder
@@ -733,6 +810,17 @@ APIs:
   session's datamodel (its chart's `datamodel`, `ta_image_chart_datamodel`).
 - **Statuses are named by core:** a bare status in a message is
   `ta_status_name(status)` (`"TA_ERROR_STATE"`), never a table of ours.
+- **The binding's own blocks are counted** apart from core's: a host's
+  tables, its arena and the `"python"` datamodel's kept writer grow
+  through the host's `allocator`, a counting allocator over the raw one
+  (`ta_python_counted` in the host: the bytes held, the peak and the
+  blocks; nothing per event: the allocator is called at growth and
+  close); core's host gets the raw allocator uncounted, since core counts
+  its own (`host_stats`' `allocatedBytes`). The module's private
+  `_binding_memory(host)` reads the count for the binding's tests; it is
+  in no document, `docs/api-map.md` or the stubs: no public API
+  (docs/proposals/memory-accounting.md, O1). Test:
+  `tests/test_memory.py`, 0 bytes after close.
 - **Where the allocator is called:** in the host's create, free and
   allocator, and through core (`ta_table`, `ta_growable_arena` while it
   grows, the compiler's options); nowhere else, nothing per event or per
@@ -751,41 +839,48 @@ APIs:
 
 ## The "python" datamodel
 
-Registered beside quickjs, first; matched by the chart's
-`datamodel="python"`.
+Registered when `datamodels` names `"python"` (in its order); matched by
+the chart's `datamodel="python"`.
 
 - **Per chart, once, at `chart_attach`:** a class whose `__slots__` are
   the chart's `<data>` ids and `_event`, with read-only properties
   `_sessionid`, `_name` and `_ioprocessors` (reading the session's system
-  variables object); the top-level `def`s of the chart-level `<script>`s
-  become its methods. Every expression is compiled once, by a restrictive
+  variables object). The chart has no methods: its logic is in the
+  host's modules ("The API", `modules`). Every expression is compiled
+  once, by a restrictive
   rewrite of its AST, into a function of the session: `tries < 3` becomes
   `s.tries < 3`. A name the chart does not declare, or a construct the
   rewrite does not allow, is a compile error, reported when the
   expression is evaluated as `error.execution`, as SCXML requires
   (W3C test 312: an illegal expression in `<assign>` raises
   `error.execution`). `In(state)` calls `ta_datamodel_environment_in`
-  with the evaluation's environment. A `.py` file a chart names through
-  `src` gets the same rewrite in the resolver, so its errors are
-  reported at compile time instead ("The API", "`.py` sources").
+  with the evaluation's environment. A `<script>` is a function body
+  (decided 2026-12-03): compiled at `chart_attach`, inline or from a
+  `.py` file, its statements run at each execution; a name it assigns
+  that the chart declares is the session's, any other is a local, gone
+  when it returns. A script the rewrite refuses refuses the chart
+  (`ChartRefusal` in support.py, written into `ta_datamodel_chart.error`
+  with `TA_ERROR_UNSUPPORTED`: `UnsupportedError` from `add_image` and
+  `Host(...)`), and so do a `.mjs` declaration (`TA_EXPRESSION_MODULE`)
+  and a `<data>` id that is a module's name.
 - **The rewrite's allow-list** (decided 2026-10-13), held in
   `src/datamodel/support.py` (Python, embedded by the build: the AST is
   not in the limited C API, so the rewrite walks it with Python's `ast`,
   once per chart; `expressions.c` is its C side) and the README:
   - *expressions:* literals, arithmetic, comparisons, boolean operations,
     conditional expressions, indexing and slicing, comprehensions and
-    generator expressions, f-strings, calls to the chart's methods and
-    to the allowed builtins, attribute access except dunder names;
+    generator expressions, f-strings, calls to the host's modules
+    (`module.function(...)`) and to the allowed builtins, attribute
+    access except dunder names;
   - *statements*, in `<script>` and `.py`: assignment, plain or
-    augmented, to a variable or to its items or attributes (the
-    variables: the `<data>` ids, then the names a `<foreach>`'s `item`
-    or `index` (core's `TA_EXPRESSION_ITEM`) or a `<script>` outside its
-    defs binds, declared by the chart, `None` until set; 2026-10-15,
-    for W3C tests 150, 151, 302, 304, 525); `if`,
-    `for`, `while`, `pass` and expression statements; `def` only at the
-    top level of a script (any script's top-level defs are the chart's
-    methods);
-  - *refused:* `import`, `global`, `nonlocal`, `lambda`, `await`,
+    augmented, to a variable, a name of the script's own, or the items
+    or attributes of either (the variables: the `<data>` ids, then the
+    names a `<foreach>`'s `item` or `index` (core's
+    `TA_EXPRESSION_ITEM`) binds, declared by the chart, `None` until
+    set; 2026-10-15, for W3C tests 150, 151 and 525); `if`, `for`,
+    `while`, `pass` and expression statements;
+  - *refused:* `def` and `return` (the logic is the host's modules'),
+    `import`, `global`, `nonlocal`, `lambda`, `await`,
     `yield`, the walrus (`:=`), `del`, `try` and `raise`, `with`,
     `class`;
   - *builtins:* `len`, `min`, `max`, `sum`, `abs`, `round`, `sorted`,
@@ -832,7 +927,7 @@ Registered beside quickjs, first; matched by the chart's
 - **Hibernation writes the session out.** `serialize` writes the
   session's declared variables and its `_event` as CBOR through the value
   table (`{"vars": {id: value}, "event": [its eight fields and core's ids of
-  its name, invoke and origintype] | null}`),
+  its name, invoke and origintype] | null, "chart": [segment, index]}`),
   with the writer the datamodel keeps until its next call; core puts the
   bytes in the blob and calls `destroy`, which removes the row: a
   hibernated `"python"` session's instance, variables and `_event` are
@@ -841,7 +936,12 @@ Registered beside quickjs, first; matched by the chart's
   in the payload table: those stay in the host, and the blob does not
   carry them. `deserialize` reads it back into a new instance
   of the chart's class (a new row, so a new handle), and keeps the old
-  bindings in the row for `migrate`. A variable holding a value outside
+  bindings in the row for `migrate`. A blob of the same chart (its
+  `"chart"`), or one without the key, that holds a name the chart does
+  not declare is refused (the datamodel keeps why in `refused`; `wake`
+  and a store's load raise `InvalidError`, a snapshot's restore too): a
+  migration's blob names another chart and keeps only what both
+  declare. A variable holding a value outside
   the table (a `set`, a `tuple`, an object) makes `serialize` refuse with
   `TA_ERROR_UNSUPPORTED`: `Host.hibernate` raises and the session stays
   resident. Decided 2026-10-14, replacing "hibernation keeps the handle"
@@ -872,22 +972,17 @@ Registered beside quickjs, first; matched by the chart's
   the tables. A value outside the table refuses the snapshot
   (`TA_ERROR_UNSUPPORTED`, a `MemoryError` stays one); values shared
   between variables are copied apart.
-- **Measured cost per session** (`mise run measure`, 2026-10-14: x86_64
-  Linux, 4 CPUs, CPython 3.13.16 with the GIL; 10,000 actors of a chart
-  with three `<data>`, one of them a list, resident and idle): **433 B
-  resident per actor** on the `"python"` datamodel against **1104 B** on
-  quickjs, of which about 193 B are Python's heap (tracemalloc: the
-  instance, its list, the session row) and 204 B core's region (both
-  datamodels). After one event each, a session also keeps its `_event`,
-  one Event of about 100 B (its name is the chart's shared `str` for that
-  name in the image): 814 B resident against quickjs's 13777 B, most of
-  which is core's region growing its pools.
-  The estimate it replaces (the instance 32 B + 8 B per slot, a row
-  ~16 B, the system variables ~100–250 B) was close for the instance (80
-  B with five slots, plus its GC header); the system variables cost
-  nothing here, because they are made only for a chart whose code reads
-  them, and the row was 32 B then (instance, chart, the params until the
-  first event, flags; 24 B since flags left it, 2026-10-14). Compiled code belongs to the chart, never to a session.
+- **What a session costs** is the memory example's to say
+  (`examples/memory/`, run by `mise run test`): per actor, message,
+  delayed send and hibernated actor, the core's reservation and use from
+  its definitions and counters, the host's other allocations, quickjs's
+  heap with its blocks, and the process's memory beside them,
+  informational (docs/proposals/memory-accounting.md). A `"python"`
+  session's instance and values are Python objects, which no column of
+  ours sees (no `tracemalloc`: it also saw the region and the binding's
+  tables); its row in the binding's session table is the binding's,
+  counted apart ("The binding's memory"). Compiled code belongs to the
+  chart, never to a session.
 
 ## C rules
 
@@ -996,7 +1091,19 @@ Registered beside quickjs, first; matched by the chart's
   exception releases to the mark.
 - **The session scope refuses** an assignment to an undeclared name or to
   a system variable (`error.execution`), and generator expressions and
-  lambdas in an expression see session variables (through the rewrite).
+  comprehensions in an expression see session variables (through the
+  rewrite).
+- **A script is a function body, checked at attach:** a `def`, a
+  `return` or another refused construct in a script (inline or a `.py`
+  file) refuses the chart with `UnsupportedError` at its line, a name it
+  assigns that the chart does not declare is its own, and a `.mjs`
+  declaration refuses a `"python"` chart (`tests/test_datamodel.py`,
+  `tests/test_compile.py`, `tests/test_modules.py`).
+- **A module call:** the function gets a `SessionView` that is stale
+  after it returns, values cross by copy both ways, the host refuses
+  every call meanwhile, an `async def` or a generator is refused at
+  `Host(...)`, and a `<data>` id that is a module's name refuses the
+  chart (`tests/test_modules.py`).
 - **A `BaseException` that is not an `Exception`** (`KeyboardInterrupt`,
   `SystemExit`) still gives `error.execution` to the chart, and the
   binding raises the same object again after the run.
@@ -1011,8 +1118,7 @@ Registered beside quickjs, first; matched by the chart's
   (the sender gets `error.communication`) and the exception raised after
   the turn, for a plain function and an `async def` task alike.
 - **`compile_charts` raises `CompileError` with every diagnostic**, a
-  `.py` file's refused construct at its own line, a `ResolveError` at
-  the line and column it names; `compiled.image` is `bytes` copied
+  `ResolveError` at the line and column it names; `compiled.image` is `bytes` copied
   once, and its first read after `close()` raises `TA_ERROR_STALE`.
 - **`TA_EFFECT_REQUEST` is answered in C with `TA_ERROR_INVALID`** (the
   parent's `error.execution`) until run-time fetching is built; no Python
@@ -1021,8 +1127,10 @@ Registered beside quickjs, first; matched by the chart's
   trace of the step it starts, `send.traceparent` is the sending step's,
   `send.answer()` keeps it and `send.answer(..., traceparent=None)` does
   not.
-- **The README says** that charts are trusted code and the rewrite is
-  not a sandbox, and that Python values lie outside the host's allocator
+- **The README says** that `"python"` charts are trusted code and the
+  rewrite is not a sandbox, that a host for untrusted charts runs
+  `"ecmascript"` alone (QuickJS and its limits, the `datamodels`
+  options), and that Python values lie outside the host's allocator
   (bindings.md, section 8).
 
 ## What not to build
@@ -1063,6 +1171,12 @@ build for) and uv; the C toolchain is the root's.
   core task this project's tasks run, never core's build; the extension
   compiles against it with `Toolchain::Target` (root
   `mise/lib/toolchain.rb`; never a compiler from `PATH`, never `$CC`).
+  The build also compiles one source file of core's,
+  `tools/layout/layout.c`, against the same amalgamation into
+  `build/ta-layout` (`Target#program`, with the core objects the
+  extension links but quickjs): the region `ta_system_layout` carves for
+  an image and a config, which the memory example's test checks its core
+  columns with.
 - `mise run lint`: the rules' tests, the rules over `src/`, the adapters'
   lint (`mise run //tinyactors-test:lint -- conform`: the adapter imports
   only `tinyactors` and the standard library), `docs/api-map.md` against
@@ -1145,14 +1259,20 @@ src/                 extension.h, docs.h (every public docstring: when and how t
                      datamodel/{datamodel.h, datamodel.c, rows.c, expressions.c,
                      support.py (the rewrite, the exceptions, Actor, the stores, Host's
                      config; embedded, not shipped)}
+mcp/                 tinyactors_mcp, opt-in: an MCP server over the module and the MCP SDK (its own
+                     pyproject.toml, uv.lock, README and tests; tests/fixture.py for the MCP suite)
 conform/             the suite's adapter, python -m conform; not in the wheel
 tests/               what the suite cannot see: threads, GC, asyncio, refusals, stale views
 examples/            applications over the package, each with a README and test_*.py (mise run test);
-                     chat/: workspaces, rooms and connections, a processor per external system,
-                     a store, and the three ways of a send to an actor that is not there
+                     chat/: workspaces, rooms and connections, their logic in host modules
+                     (*_rules.py), a processor per external system, a store, and the three
+                     ways of a send to an actor that is not there;
+                     chat-tutorial/: the chat in five steps, workspace.py a host module;
+                     memory/: what an actor, a message, a delayed send and a hibernated actor cost,
+                     part by part
 tools/lint/          rules/, tests/, utils/ (ast-grep)
 mise/cpython.rb      what the tasks share
 mise/wheel.rb        the wheel: the release build per target, its checks, the zip, the smoke tests
 mise/tasks/          build, test, conform, lint, wheel, release
-build/               core's amalgamation and the extension (not in git)
+build/               core's amalgamation, the extension and ta-layout (not in git)
 ```

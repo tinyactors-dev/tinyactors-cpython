@@ -24,7 +24,7 @@ def count(datamodel):
     logs = []
     chart = (CHARTS / ("counter.%s.scxml" % datamodel)).read_text()
     with tinyactors.compile_charts([("counter.scxml", chart)]) as compiled:
-        host = tinyactors.Host(compiled, system="smoke", log=lambda entry: logs.append(entry.text))
+        host = tinyactors.Host(compiled, system="smoke", datamodels={datamodel: {}}, log=lambda entry: logs.append(entry.text))
     with host:
         actor = host.spawn("counter")
         for value in (1, "two", {"three": [3]}):

@@ -18,20 +18,25 @@ import tempfile
 
 import tinyactors
 
+import connection_rules
+import room_rules
+import workspace_rules
 from processors import Database, Gateway, Inbox
 
 CHARTS = pathlib.Path(__file__).parent / "charts"
 
 
 def compile_charts():
-    """The charts and their .py helpers, compiled once per process."""
+    """The charts, compiled once per process."""
     return tinyactors.compile_dir(CHARTS)
 
 
 def open_host(charts, database, gateway, **options):
     """A host of the chat's actors, with its processors: one per external
     system, and the binding's Spawner under the type the charts name."""
-    return tinyactors.Host(charts, system="chat",
+    return tinyactors.Host(charts, system="chat", datamodels={"python": {}},
+                           modules={"workspace_rules": workspace_rules, "room_rules": room_rules,
+                                    "connection_rules": connection_rules},
                            io_processors={"chat:gateway": gateway,
                                           "chat:db": database,
                                           "chat:inbox": Inbox(gateway, database),

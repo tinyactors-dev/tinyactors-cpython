@@ -32,6 +32,7 @@ typedef struct ta_python_module_state {
     PyObject *host_type;
     PyObject *clock_type;
     PyObject *compiled_type;
+    PyObject *snapshot_type;  /* Snapshot: a snapshot read without a host (snapshot.c) */
     PyObject *chart_type;     /* ChartRef */
     PyObject *send_type;      /* a send to an I/O processor: a thin view or a record */
     PyObject *entry_type;     /* a <log> line: a thin view */
@@ -45,7 +46,6 @@ typedef struct ta_python_module_state {
     PyObject *diagnostic;
     PyObject *builtins;       /* what a "python" chart's code may call */
     PyObject *attach;         /* support.attach: a chart's class and functions */
-    PyObject *check_file;     /* support.check_file: a .py file a resolver read */
     PyObject *settlers;       /* support.settlers: the handlers of a typed method given none */
     PyObject *event_kinds;    /* ("platform", "internal", "external") */
     PyObject *event_key;      /* "_event", interned: bind_event makes no key per event */
@@ -54,6 +54,10 @@ typedef struct ta_python_module_state {
     PyObject *actor_type;     /* support.Actor: an actor of a host, made where the API returns one */
     PyObject *host_config;    /* support.host_config: Host(...)'s config and I/O processors */
     PyObject *host_actors;    /* support.actors: host.actors() */
+    PyObject *datamodels_of;  /* support.datamodels_of: Host(..., datamodels=) checked, in order */
+    PyObject *modules_of;     /* support.modules_of: Host(..., modules=) checked, the functions taken */
+    PyObject *chart_refusal;  /* support.ChartRefusal: attach's refusal of a chart, its text core's */
+    PyObject *view_type;      /* a module function's first parameter: the session for the call */
 } ta_python_module_state;
 
 /* The state of the module that defined `type` (a method's defining class,
@@ -87,6 +91,22 @@ int ta_python_value_write(ta_python_module_state *state, ta_cbor_writer *writer,
 /* One whole CBOR item as a Python value: a new reference or NULL. */
 PyObject *ta_python_value_read(ta_python_module_state *state, ta_bytes cbor);
 PyObject *ta_python_decode_traces(PyObject *module, PyObject *data);
+/* read_snapshot(data): a Snapshot (snapshot.c), and its type. */
+PyObject *ta_python_read_snapshot(PyObject *module, PyObject *data);
+/* The spans of a journal's kept records (ta_host_trace_history) as bytes,
+ * or None when the system does not trace; the encoder through the
+ * binding's allocator for the call (host.c, the only file that reaches
+ * it): input->allocator is set there. */
+PyObject *ta_python_trace_history(ta_host_trace_history_input *input);
+/* A snapshot reader's reply to `message` (ta_host_snapshot_reader_request)
+ * as a bytearray: a new reference, or NULL with an exception; the
+ * request's working memory through the binding's allocator for the call
+ * (host.c, as the trace history's). */
+typedef struct ta_python_snapshot_asking {
+    const ta_host_snapshot_reader *reader;
+    ta_bytes message;
+} ta_python_snapshot_asking;
+PyObject *ta_python_snapshot_answer(const ta_python_snapshot_asking *asking);
 /* A copy of a value for another actor: mutable containers (list, dict)
  * copied, immutable values shared, anything outside the table refused
  * (TypeError) and nesting past 64 refused (ValueError). */
@@ -126,6 +146,9 @@ typedef struct ta_python_datamodel {
     PyObject *failure;          /* "Type: message" of the exception the last entry failed with, NULL
                                    when it did not; forgotten when the next entry starts */
     uint32_t failure_reason;    /* its TA_DATAMODEL_FAILURE_* */
+    PyObject *refused;          /* why deserialize refused a blob (a str), for the host's wake to raise;
+                                   NULL when it did not */
+    PyObject *modules;          /* the host's modules: name -> {function name: function} (modules_of) */
     PyObject *origintypes;      /* the session's I/O processors' types (system variables, the same for
                                    every session of the host), by an event's origintype_id; NULL until
                                    the first create */
@@ -155,13 +178,11 @@ int ta_python_payload_new(ta_python_datamodel *datamodel, PyObject *value, ta_pa
 /* The value of a payload: a borrowed reference, NULL if there is none. */
 PyObject *ta_python_payload_value(ta_python_datamodel *datamodel, ta_payload payload);
 void ta_python_payload_release(ta_python_datamodel *datamodel, ta_payload payload);
-/* The datamodel's `.py` check of a resolved file (support.check_file). */
-int ta_python_check_file(ta_python_module_state *state, PyObject *file, PyObject *source);
 
 /* ---- the host (host.c) ------------------------------------------------------ */
 
-/* The datamodels of every host: the native one first, quickjs beside it
- * (AGENTS.md, "The "python" datamodel"). */
+/* The datamodels a host may register (Host(..., datamodels=)): the
+ * "python" datamodel and quickjs's "ecmascript". */
 enum { TA_PYTHON_DATAMODEL_PYTHON = 0, TA_PYTHON_DATAMODEL_ECMASCRIPT = 1, TA_PYTHON_DATAMODELS = 2 };
 
 /* A typed method's handlers: a row of the pending table, whose handle is
@@ -181,16 +202,43 @@ typedef struct ta_python_ask_row {
 /* The system id of ask's reply addresses, and their prefix. */
 #define TA_PYTHON_ASK_PREFIX "tinyactors://tinyactors-ask/@"
 
+/* The binding's own blocks of a host: its tables, its arena and the "python"
+ * datamodel's kept writer grow through a counting allocator over the raw one
+ * (core's host is given the raw one: core counts its own). Plain integers on
+ * the host's thread; the allocator is called at growth and close, never per
+ * event. The binding's tests read them (_binding_memory, no public API).
+ *
+ *   bytes   what the binding holds through it now;
+ *   peak    the most it held at once;
+ *   blocks  the blocks it has allocated since the host was made. */
+typedef struct ta_python_counted {
+    uint64_t bytes, peak, blocks;
+} ta_python_counted;
+
+/* An allocator over PyMem_RawMalloc that counts in `counted`, which must
+ * outlive it (a host's). */
+ta_allocator ta_python_counted_allocator(ta_python_counted *counted);
+
+/* tinyactors._binding_memory(host): the count of a Host's own blocks, a dict
+ * of bytes, peak and blocks; for the binding's tests. */
+PyObject *ta_python_binding_memory(PyObject *module, PyObject *host);
+
 struct ta_python_host {
     PyObject_HEAD
     ta_python_module_state *state;
     ta_host *host;                     /* NULL once freed */
-    ta_allocator allocator;            /* PyMem_RawMalloc and PyMem_RawFree */
+    ta_python_counted counted;         /* the binding's own blocks, counted over ta_python_allocator */
+    ta_allocator allocator;            /* ta_python_counted_allocator(&counted): the tables, the arena and the
+                                          datamodel's writer grow through it; core's host gets the raw one */
     ta_growable_arena arena;           /* a call's scratch, a mark per call */
     ta_allocator arena_allocator;      /* the arena's view, for a call's writer */
     ta_python_datamodel python;
-    ta_datamodel_ecmascript *ecmascript;
-    ta_datamodel_binding datamodels[TA_PYTHON_DATAMODELS];
+    ta_datamodel_ecmascript *ecmascript; /* NULL when the host registers no "ecmascript" */
+    ta_datamodel_binding datamodels[TA_PYTHON_DATAMODELS]; /* by TA_PYTHON_DATAMODEL_*: a vtable NULL when
+                                                             the host does not register it */
+    ta_datamodel_binding registered[TA_PYTHON_DATAMODELS]; /* what core gets: those of datamodels=, in order */
+    uint32_t registered_kinds[TA_PYTHON_DATAMODELS];       /* each one's TA_PYTHON_DATAMODEL_* */
+    uint32_t registered_count;
     ta_table pending;                  /* ta_python_pending_row */
     ta_table asks;                     /* ta_python_ask_row: an ask waiting for its reply */
     uint64_t acks;                     /* batches acknowledged: a view's batch */
@@ -204,6 +252,7 @@ struct ta_python_host {
     ta_status fault;                   /* the last faulted run's status */
     uint32_t depth;                    /* API calls in progress on the stack */
     int turning;                       /* a turn is running: no second one */
+    int calling;                       /* a module function is running: every call into the host refused */
     int batch;                         /* a batch of effects is taken and not yet acked: an output taken
                                           now joins it; else it opens a batch of its own, acked at once */
     int closing;                       /* close() asked during a turn */
@@ -215,7 +264,7 @@ struct ta_python_host {
     PyObject *telemetry;               /* telemetry handler(signal, data) or None */
     PyObject *migrated;                /* migrated handler(migrated) or None */
     PyObject *services;                /* dict: an invoke's type -> handler(invocation) */
-    PyObject *invocations;             /* dict: segment << 32 | token -> (invocation, service), while it runs
+    PyObject *invocations;             /* dict: core's invocation id -> (invocation, service), while it runs
                                           (core's keys: no table of ours) */
     PyObject *migration_done;          /* migration_done handler(result) or None: every migration's end */
     PyObject *on_done;                 /* on_done(actor, donedata) or None: a top-level actor's TA_EFFECT_DONE */
@@ -266,8 +315,10 @@ int ta_python_host_payload(ta_python_host *host, ta_python_payload_for *payload)
 void ta_python_host_payload_release(ta_python_host *host, ta_payload payload, uint32_t datamodel);
 /* The datamodel index of a payload a session gets (TA_NIL: none known). */
 uint32_t ta_python_host_session_datamodel(ta_python_host *host, uint64_t session);
-/* A Python value of a payload of datamodel `datamodel` (an effect's):
- * the "python" row's value itself, or quickjs's decoded. New reference. */
+/* A Python value of a payload of an effect's datamodel (`datamodel`, the
+ * effect's TA_EFFECT_FIELD_DATAMODEL: its place among the host's
+ * registered datamodels): the "python" row's value itself, or quickjs's
+ * decoded. New reference. */
 typedef struct ta_python_payload_of {
     ta_payload payload;
     uint32_t datamodel;
@@ -319,6 +370,7 @@ int ta_python_drain(ta_python_host *host);
 /* Both clocks now: before an input that depends on them, and at creation. */
 void ta_python_advance(ta_python_host *host);
 double ta_python_delay(ta_python_host *host);
+double ta_python_time(ta_python_host *host);
 void ta_python_clock_resume(ta_python_host *host, ta_time time);
 /* After a driver's turns: raise what the turn kept or what the next step
  * says (MemoryError naming the pool, TinyactorsError for a fault): 0 or -1. */
@@ -380,9 +432,13 @@ ta_status ta_python_compile(ta_compile_options *options, const ta_python_compila
 PyObject *ta_python_compile_charts(PyObject *module, PyObject *const *args, Py_ssize_t count, PyObject *names);
 PyObject *ta_python_compile_system(PyObject *module, PyObject *const *args, Py_ssize_t count, PyObject *names);
 int ta_python_compile_init_type(PyObject *module, ta_python_module_state *state);
+int ta_python_snapshot_init_type(PyObject *module, ta_python_module_state *state);
 
 /* ---- the support namespace (src/datamodel/expressions.c) ------------------- */
 
 int ta_python_support_init(PyObject *module, ta_python_module_state *state);
+
+/* ta_host_add_image, its refusal raised (a chart's with the host's sentence) */
+ta_status ta_python_add_image(ta_python_host *host, ta_bytes image, uint32_t *segment);
 
 #endif

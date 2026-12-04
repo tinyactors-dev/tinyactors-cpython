@@ -116,7 +116,7 @@ def main():
     config = {"system": {"maxActors": room, "maxRequests": room, "maxEvents": events,
                          "instanceBytes": 128 * room, "stringBytes": 16384 + 16 * room, "tracing": False}}
     with tinyactors.compile_charts([("client.scxml", read_chart("client", options.datamodel))]) as compiled:
-        host = tinyactors.Host(compiled, system="services", config=config, log=world.log,
+        host = tinyactors.Host(compiled, system="services", config=config, datamodels={options.datamodel: {}}, log=world.log,
                                services={COUNTER: world.start})
 
     # 1. start: every actor invokes a counter

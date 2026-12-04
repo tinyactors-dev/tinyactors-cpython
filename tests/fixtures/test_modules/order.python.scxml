@@ -1,0 +1,22 @@
+<scxml xmlns="http://www.w3.org/2005/07/scxml" datamodel="python" name="order" initial="open">
+  <datamodel>
+    <data id="items" expr="[{'sku': 'A-1', 'price': 40}, {'sku': 'B-2', 'price': 60}]"/>
+    <data id="total" expr="0"/>
+    <data id="discount" expr="10"/>
+  </datamodel>
+  <state id="open">
+    <transition event="price">
+      <assign location="total" expr="pricing.total(items, rate=_event.data)"/>
+      <log label="total" expr="total"/>
+      <log label="items" expr="len(items)"/>
+    </transition>
+    <transition event="keep"><log label="result" expr="pricing.keep()"/></transition>
+    <transition event="undeclared"><log label="result" expr="pricing.write_undeclared()"/></transition>
+    <transition event="read-event"><log label="result" expr="pricing.read_event()"/></transition>
+    <transition event="value"><log label="result" expr="sorted(items, key=pricing.price)"/></transition>
+    <transition event="later"><log label="result" expr="pricing.later()"/></transition>
+    <transition event="missing"><log label="result" expr="shipping.cost(items)"/></transition>
+    <transition event="host"><log label="result" expr="pricing.call_host()"/></transition>
+    <transition event="error.execution"><log label="error" expr="_event.data['message']"/></transition>
+  </state>
+</scxml>

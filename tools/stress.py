@@ -132,7 +132,7 @@ def main():
                          "instanceBytes": 128 * resident_room,
                          "stringBytes": 16384 + 16 * resident_room, "tracing": False}}
     with tinyactors.compile_charts([("counter.scxml", read_chart("counter", options.datamodel))]) as compiled:
-        host = tinyactors.Host(compiled, system="stress", config=config, log=log, store=store,
+        host = tinyactors.Host(compiled, system="stress", config=config, datamodels={options.datamodel: {}}, log=log, store=store,
                                resident=options.resident)
 
     # 1. populate, R resident at most after each turn

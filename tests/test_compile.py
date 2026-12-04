@@ -6,7 +6,7 @@ import tempfile
 import unittest
 
 import tinyactors
-from support import Logs, fixture
+from support import BOTH, Logs, fixture
 
 GOOD = fixture("test_compile/good.python.scxml")
 PARENT = fixture("test_compile/parent.python.scxml")
@@ -60,15 +60,21 @@ class Compile(unittest.TestCase):
         self.assertEqual((diagnostic.line, diagnostic.column), (3, 7))
         self.assertIn("no file child.scxml", diagnostic.message)
 
-    def test_a_py_file_is_checked_as_it_is_read(self):
+    def test_a_py_file_is_checked_when_its_chart_is_attached(self):
+        """A .py src is a script like any other: the resolver returns its
+        text, and the rewrite checks it with the chart's other code when
+        its image is added to a host, at its line in the file."""
         document = fixture("test_compile/script-src.python.scxml")
-        with self.assertRaises(tinyactors.CompileError) as raised:
-            tinyactors.compile_charts([("c.scxml", document)], Resolver({"reader.py": fixture("test_compile/reader-refused.py")}))
-        diagnostic = [d for d in raised.exception.diagnostics if d.severity == "error"][0]
-        self.assertEqual(diagnostic.line, 3)
-        self.assertIn("import", diagnostic.message)
-        with tinyactors.compile_charts([("c.scxml", document)], Resolver({"reader.py": fixture("test_compile/reader.py")})):
-            pass
+        with tinyactors.compile_charts([("c.scxml", document)], Resolver({"reader.py": fixture("test_compile/reader-refused.py")})) as compiled:
+            with self.assertRaises(tinyactors.UnsupportedError) as raised:
+                tinyactors.Host(compiled, system="t", datamodels={"python": {}})
+        self.assertIn("chart `c` (c.scxml), the <script> at line 3, line 3 of its text: import", str(raised.exception))
+        logs = Logs()
+        with tinyactors.compile_charts([("c.scxml", document)], Resolver({"reader.py": fixture("test_compile/reader.py")})) as compiled:
+            with tinyactors.Host(compiled, system="t", datamodels={"python": {}}, log=logs) as host:
+                host.spawn("c")
+                host.run_until_idle()
+        self.assertEqual(logs.labelled("count"), ["5"])
 
     def test_another_exception_of_a_resolver_is_raised(self):
         def broken(base, source):
@@ -85,7 +91,7 @@ class Compile(unittest.TestCase):
         resolver = Resolver({"worker.scxml": fixture("test_compile/worker.python.scxml")})
         logs = Logs()
         with tinyactors.compile_system(("system.xml", fixture("test_compile/system.xml")), resolver) as compiled:
-            with tinyactors.Host([], system="t", log=logs, clock=tinyactors.SimulatedClock()) as host:
+            with tinyactors.Host([], system="t", log=logs, clock=tinyactors.SimulatedClock(), datamodels=BOTH) as host:
                 segment = host.add_image(compiled.image)
                 with self.assertRaises(tinyactors.StaleError):
                     host.actor("first")
@@ -140,12 +146,12 @@ class Directory(unittest.TestCase):
                           "notes.txt": "not a chart"})
         logs = Logs()
         with tinyactors.compile_dir(root) as compiled:
-            host = tinyactors.Host(compiled, system="t", log=logs)
+            host = tinyactors.Host(compiled, system="t", log=logs, datamodels=BOTH)
         with host:
             for chart in ("parent", "child", "script"):
                 host.spawn(chart)
             host.run_until_idle()
-        with tinyactors.compile_dir(str(root), resolver=Resolver({"reader.py": "def f(x):\n    return x\n"})):
+        with tinyactors.compile_dir(str(root), resolver=Resolver({"reader.py": "count = 1\n"})):
             pass
 
     def test_a_src_that_leaves_the_directory_is_refused(self):
@@ -153,7 +159,7 @@ class Directory(unittest.TestCase):
         for src in ("../outside.py", "/etc/hostname", "link.py"):
             with self.subTest(src=src):
                 root = self.tree({"c.scxml": script.replace("reader.py", src)})
-                (root.parent / "outside.py").write_text("def f(x):\n    return x\n")
+                (root.parent / "outside.py").write_text("count = 1\n")
                 os.symlink(root.parent / "outside.py", root / "link.py")
                 with self.assertRaises(tinyactors.CompileError) as raised:
                     tinyactors.compile_dir(root)

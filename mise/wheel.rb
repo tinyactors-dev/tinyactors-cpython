@@ -49,7 +49,7 @@ module CPython
     LIBC = %w[abort acos acosh asin asinh atan atan2 atanh bcmp calloc cbrt ceil clock_gettime cos cosh exp expm1
               fclose floor fmod fopen fprintf fputc fread free frexp fseek ftell fwrite gettimeofday hypot
               localtime_r log log10 log1p log2 malloc malloc_usable_size memchr memcmp memcpy memmove memset pow
-              printf qsort realloc round scalbn sin sinh snprintf sscanf strchr strcmp strlen strncmp strrchr
+              printf qsort realloc round scalbn sin sinh snprintf sscanf strchr strcmp strcspn strlen strncmp strrchr strspn
               strstr strtod tan tanh trunc vsnprintf].freeze
     DARWIN = %w[bzero __bzero __memcpy_chk __memmove_chk malloc_size dyld_stub_binder].freeze
     # The C API: the limited API's functions and data (Py_LIMITED_API keeps

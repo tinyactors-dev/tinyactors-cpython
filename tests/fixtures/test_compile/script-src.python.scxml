@@ -1,4 +1,7 @@
 <scxml xmlns="http://www.w3.org/2005/07/scxml" version="1.0" datamodel="python" name="c" initial="s">
+  <datamodel><data id="count" expr="0" /></datamodel>
   <script src="reader.py" />
-  <state id="s" />
+  <state id="s">
+    <onentry><log label="count" expr="count" /></onentry>
+  </state>
 </scxml>

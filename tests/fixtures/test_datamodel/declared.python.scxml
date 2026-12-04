@@ -1,6 +1,7 @@
 <scxml xmlns="http://www.w3.org/2005/07/scxml" version="1.0" datamodel="python" name="c" initial="s">
   <datamodel>
     <data id="items" expr="[10, 20]" />
+    <data id="count" />
   </datamodel>
   <script>
 count = 2
@@ -11,10 +12,16 @@ for seen in items:
     <onentry>
       <log label="before" expr="str([each, at])" />
       <foreach item="each" index="at" array="items" />
-      <log label="after" expr="str([count, seen, each, at])" />
+      <log label="after" expr="str([count, each, at])" />
     </onentry>
     <transition event="report">
-      <log label="report" expr="str([count, seen, each, at])" />
+      <log label="report" expr="str([count, each, at])" />
+    </transition>
+    <transition event="seen">
+      <log label="seen" expr="seen" />
+    </transition>
+    <transition event="error.execution">
+      <log label="error" expr="_event.data['message']" />
     </transition>
   </state>
 </scxml>

@@ -3,14 +3,9 @@
     <data id="bonus" expr="1" />
     <data id="result" />
   </datamodel>
-  <script>def double(x):
-    total = x * 2
-    return total + bonus
+  <script>bonus = 2
+def double(x):
+    return x * 2 + bonus
 </script>
-  <state id="s">
-    <onentry>
-      <script>result = double(4)</script>
-      <log label="r" expr="str(result)" />
-    </onentry>
-  </state>
+  <state id="s" />
 </scxml>

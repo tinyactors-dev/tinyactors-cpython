@@ -1,0 +1,6 @@
+<scxml xmlns="http://www.w3.org/2005/07/scxml" datamodel="python" name="order" initial="open">
+  <datamodel><data id="items" expr="[]"/></datamodel>
+  <state id="open">
+    <transition event="add"><assign location="items" expr="items + [_event.data]"/><log label="python" expr="len(items)"/></transition>
+  </state>
+</scxml>

@@ -1,84 +1,81 @@
-# tinyactors-cpython 0.4.0
+# tinyactors-cpython 0.5.0
 
 ### Summary
 
-This release is about writing applications rather than driving the C API. A `Host` now takes its compiled charts and its `system` at creation; I/O processors are objects with `receive(send)`; handlers no longer take the host; `spawn` returns an `Actor` you send to, inspect and `await actor.ask(...)`; and a `store` with `resident` hibernates the surplus and wakes actors for you (MemoryStore and SQLiteStore are provided). `compile_dir`, the `Spawner` I/O processor, `on_done`, `on_error`, `on_handler_error`, error classes for the commonest statuses (`StaleError`, `StateError`, `InvalidError`, `UnsupportedError`; any other stays a `TinyactorsError`), `decode_traces`, `__version__` and awaitable typed methods under asyncio fill in the rest. The README now leads with this API, then "Operating a host" and "Wire format"; a guide covers a send to an actor that is not there, and a chat server ships as an example.
+This release splits charts into two kinds, and it breaks hosts that run "python" charts (6bc6773, 96b6f45). A portable chart declares `datamodel="ecmascript"` and runs on QuickJS: sandboxed, with limits, and with `.mjs` modules the compiler stores in the image. A "python" chart is trusted code whose logic lives in the host's `modules`: plain functions the chart calls as `pricing.total(order)`, each given a view of the session as its first argument. A host registers the datamodels it needs with `datamodels=`; without it, QuickJS alone. A "python" `<script>` is now a function body, `def` is refused, and a script the rewrite refuses refuses its chart when the image is added.
 
-Sends follow SCXML more closely: a sender waits until its send is decided (at once for a send the host delivers itself, at the ack of the batch for one it hands to an I/O processor), so a processor that answers in its handler is answered before the sender goes on, and the `sync` option is gone; sends to other systems go to the host's `transport`, as a `send.message` the other side passes to `host.send`.
+QuickJS got cheaper: its sessions share one context, and a script that declares a name no longer costs a context per actor. Its default fuel stops a runaway evaluation after about 10^8 operations instead of holding the thread for minutes (a180547).
 
-Stored state is safer: `wake` refuses an older blob or another host's, and a finished migration lists the sessions it could not move and why. Also new: `error.execution` carries a reason and message, quickjs has a 1 GiB default memory limit, and a host whose config sets no trace seed gets a random one.
+Services no longer pin an actor: a migration moves an actor whose service is running, and the service goes on (ff43f15); an actor hibernates with its services running. `read_snapshot` reads a snapshot without a host, `tinyactors_mcp` is an MCP server in Python, with the tool catalog public as `mcp_tools()`, and `host.now()` reads the host's clock in seconds. `snapshot()` now records the time of its call, as Node's does. A chart that cannot attach is refused with core's text saying why (317a5b9). The host also reports QuickJS's heap, in bytes and blocks (2cfb602).
 
 ### Upgrading
 
-- **Creating a host** (9c84f1c): pass the images to `Host` (a `Compiled`, image bytes or a list) and the system id as `system=` instead of systemID in the config; `config=` holds the rest. `Host.restore` takes the snapshot and the charts.
-- **Handlers** (9c84f1c): an I/O processor is an object with `receive(send)` and an optional `location`, given in `io_processors`. Every handler loses its host parameter (`receive(send)`, `log(entry)`, `telemetry(signal, data)`, a service's `handler(invocation)`, `migration_done(result)`, a typed method's `handler(result)` and `on_error(error)`, ...); read `view.host` where you need it.
-- **Actors** (9c84f1c): `spawn` takes a chart's name or a ChartRef and returns an `Actor` (its `id` is the session); every call that takes a session takes an `Actor`. Replace `actor_by_name(name)` with `host.actor(name)`, which raises `StaleError` instead of returning `None`. `await host.actors(chart=...)` lists the live ones.
-- **Hibernation** (9c84f1c, dcbe4f0): replace `wake=` with `store=` (save, load, delete), and `resident=` for a bound on resident actors. `wake` now raises `TA_ERROR_STALE` for a blob older than the session's last hibernation: give it the latest one. A blob of another `Host` raises `TA_ERROR_INVALID` (a848f66): wake a blob only in the host that wrote it, or in one restored from its snapshot.
-- **Compiled images and drivers** (ca00eff): `Compiled.image` is `bytes`, copied at its first read and kept after `close()` (a first read after `close()` raises `TA_ERROR_STALE`, so read it before); drop `memoryview(compiled.image)` and `bytes(compiled.image)`, and `close()` no longer raises `BufferError`. `host.run()` is removed: wait for timers with `async with` and `await host.idle()`, or test with a `SimulatedClock` and `run_until_idle()`.
-- **Sends wait** (d7db9ad): drop `sync` from every `ioProcessors` entry (the config refuses it). A slow handler now delays its sender, so hand the message on and return.
-- **Other systems** (f4c2819, f53ae02, bf0b8a1): drop the `remote` entry from `ioProcessors` and give `Host(..., transport=handler)`; without a transport each such send fails, and an `async def` transport needs `async with`. The transport moves `send.message` and the other side gives it to `host.send` unchanged; report a failure with `Host.fail(target, sendid)`. `send.origin` and the transport's `send.target` are `Address` values (`str(...)` or `.text` for the text). Charts no longer see a `tinyactors` entry in `_ioprocessors`, and a `<send>` can no longer name it as a type.
-- **Answers to an ended sender** (34e8372): `send.answer()` and `send.fail()` return `False` instead of raising `TA_ERROR_STALE`; check the result.
-- **Migration results** (43deb01): `migration_done`'s `result["failed"]` is a list of `{session, reason}`, not a count; use `len(result["failed"])` for the number.
-- **Scripts in executable content** (fa0f761): compile older images again. On the ECMAScript datamodel a `let`, `const` or `class` in a `<script>` of a transition, `<onentry>` or `<onexit>` is now local to each run; declare a name later expressions read in a chart-level script or a `<data>`.
-- **Spawner** (da0656f): new in this release, it spawns the chart's current version under the name each time and answers `spawned` with `{name, address}`; it does not look the name up, so one actor should own each name. `Host.locate`, added and removed during this release, is not in it.
-- **Inspecting a hibernated actor** (712305d): the actor.state method (`state()` on an `Actor`) now refuses a hibernated actor with reason `state` instead of answering `{}`; wake it first.
-- **Migrating what is not there** (0a231a5): `host.migrate` now raises `TA_ERROR_INVALID` for a chart name the host does not have and `TA_ERROR_STALE` for a session that ended, where the migration used to end at once with nothing moved.
+The upgrader in the tinyactors repository, run as mise run upgrade -- PATH (tools/upgrade/README.md), adds `datamodels=` to each `Host(...)` and `Host.restore(...)` and reports each chart that needs a hand.
+
+- `Host(...)` registers only the datamodels its `datamodels` keyword names; without it, `{"ecmascript": {}}` alone, where it registered "python" and QuickJS before (6bc6773). A host that runs "python" charts: `Host(charts, system=..., datamodels={"python": {}})`; both kinds: `datamodels={"python": {}, "ecmascript": {}}`. QuickJS's limits go in its entry: `{"ecmascript": {"max_ops": N, "memory_limit": B, "stack_limit": B, "realm": "isolated"}}`. `Host.restore` takes the `datamodels=` of the host that took the snapshot, in the same order. A chart whose datamodel the host does not register is refused when its image is added.
+- A "python" `<script>` is a function body (96b6f45): a script's top-level `def` becomes a function of a module given with `Host(..., modules={"name": module})`, its first parameter the session, and the chart calls `name.f(x)`; a `<script src="x.py">` of defs becomes such a module and the chart drops the `<script src>`; a name a script assigns and other code reads is declared with `<data>`. A `.py` file's errors raise `UnsupportedError` when the image is added, no longer a compile error at compile time. A "python" chart that declares a `.mjs` module is refused.
+- QuickJS's default `max_ops` stops one evaluation after about 10^8 operations, with error.execution and reason "fuel" (a180547); raise it in the ecmascript entry if a chart needs more.
+- Migrations move actors with running services (ff43f15): nothing to change in an application. The conformance driver's datamodels are "quickjs" and "python"; "native" is refused (8a8495d). Adding an image now raises core's text about a chart that cannot attach (317a5b9).
+- Stored data: every hibernation blob and snapshot of 0.4.0 is refused, on the "python" datamodel too: blobs are format 5 and the region's layout changed (52f7f6b). So are QuickJS blobs and snapshot state of earlier releases are refused, and so are blobs and snapshots of "python" sessions whose scripts assigned undeclared names (`InvalidError`, naming the variable): wake or restore them with the binding that wrote them, or start the actors again. Snapshots of 0.4.0's region layout are refused too (ff43f15). Images still work, version 1 included.
 
 ### Breaking changes
 
-- the Spawner is a plain spawn; Host.locate removed (da0656f)
-- Host(charts, system=...), processor objects, Actor handles, store and resident (9c84f1c)
-- __version__, Compiled.image as bytes, host.run() removed (ca00eff)
-- send.answer() and send.fail() return False for a sender that ended (34e8372)
-- a <script> in executable content runs again: its let and const are its own (fa0f761)
-- a migration names the sessions it could not move, and why (43deb01)
-- wake refuses a blob of an earlier hibernation (dcbe4f0)
-- a message between systems in two halves, and an address's parts (f53ae02)
-- one numbering of I/O processors in every layer (bf0b8a1)
-- a host's sends to other systems go to its transport (f4c2819)
-- a sender waits for its send; "sync" goes (d7db9ad)
+- a "python" script is a function body; def is refused; .py is checked at attach (96b6f45)
+- the driver's datamodels are quickjs and the runtime's (8a8495d)
+- Host(..., datamodels=) registers the datamodels, with QuickJS's limits (6bc6773)
+- ta_host_add_image says why a chart cannot attach (317a5b9)
+- a migration carries an actor's services along, each under an id of its own (ff43f15)
+- quickjs stops a busy evaluation after 10,000 checks, not 1,000,000 (a180547)
 
 ### Changes
 
 **Added**
 
-- Spawner holds a name once per version; Host.locate (b0e5ffd)
-- the chat as an example application, run by mise run test (5063964)
-- Actor.ask and Spawner (48a4674)
-- compile_dir, a directory's charts and helper files in one image (24190ca)
-- decode_traces, spans without a host (5e5b090)
-- typed methods can be awaited (12faafb)
-- Address.from_name and Address.from_session (eedee0a)
-- one error class per status (5529761)
-- the binding picks a random trace seed when the config gives none (19d8ee2)
-- quickjs has a default memory limit of 1 GiB (7b19ec8)
-- actor.get lists an actor's pending delayed sends, actor.state where its history states would return (712305d)
-- error.execution says why in its data (6a5df83)
+- the "python" datamodel refuses a .mjs declaration (b11c8cc)
+- host modules, the logic "python" charts call (0ea1574)
+- host.now(), the host's clock in seconds (8f59784)
+- tinyactors.mcp_tools(), the MCP tool catalog, is public (66a8e00)
+- tinyactors_mcp, the MCP server in Python, and an MCP suite every server passes (932a3dc)
+- read_snapshot's stats carry wall_ns; its spans are on the wall clock (cf81d53)
+- read_snapshot, a snapshot read with core's readers (5dd9c19)
+- an actor hibernates with its services running (52f7f6b)
+- the memory example accounts each part (2cfb602)
 
 **Fixed**
 
-- the Spawner looks a name up as a name, as Node's does (f066819)
-- terminating a hibernated actor no longer deletes its blob before core wakes it (2953d5c)
-- the adapter writes no error of core's; two config vectors are reference-only (5f780d2)
-- a Host draws its identity from os.urandom, so wake refuses another host's blob (a848f66)
-- actor.context tells undefined from null (867b693)
-- an invoke of a type with no service tells the invoker and throws nothing; answer() and fail() give false when the sender ended (eec9515)
-- migrate refuses an unknown chart and an ended session (0a231a5)
-- host.send(message) takes UNDEFINED as absent for sendid, origin and traceparent (542e013)
+- allow strspn and strcspn in the packages' symbol checks (fc13558)
+- snapshot() holds the time of its call, as Node's does (e91573e)
+- Snapshot.traces through ta_host_trace_history, its spans named as the Inspector names them (cdf5e2c)
+- a bare MemoryError names the memory row's failure; the order example runs on 3.13 (40a579f)
+- the memory examples' hibernated row holds hibernated actors only (120604b)
+- the memory example counts the process's own pages, not mapped files (f34a063)
+
+**Changed**
+
+- read_snapshot over core's snapshot reader, with request(method, params) (3b0f41c)
 
 <details>
-<summary>Internal (11)</summary>
+<summary>Internal (20)</summary>
 
-- key a table by the sender's fragment of _event.origin (0c34bd5)
-- the README leads with the application API; "Operating a host" and "Wire format" apart (83efcfc)
-- Revert "fix(napi): version comes from a module written at pack time" (8fdca56b) (204ac04)
-- roadmap step 8.6, the application API of both bindings (fc63118)
-- the suite checks core's traceSeed default where core runs it; the adapters pass configs through (3eaf516)
-- error.execution's message is checked by its type, the same on 3.13 and 3.14t (53cfebf)
-- a growing segment grows the pool that ran out (ecb80b2)
-- the request "one exhausted pool doubles every pool" answered (1694d2e)
-- an I/O processor's handler dispatches, it does not wait for delivery (65ad95c)
-- rewrite the README and the module's docstrings for readers (edeb386)
-- move the repository to tinyactors-dev/tinyactors (1de22dc)
+- run the --full gates at 200,000 actors (70fcfa4)
+- scenarios for portable modules (a088837)
+- the W3C suite runs on QuickJS only (cc1abea)
+- two kinds of chart, logic in host modules (8a4754e)
+- the portable-modules fixture runs on the binding (e07a2f1)
+- compare a snapshot's time in whole milliseconds (a4a538f)
+- memory tables from the accounted examples, 2026-11-25 (8879af6)
+- the chat example builds payloads with <param>; a spawn reserves its name (74b9f23)
+- the snapshot tables from runs alone, 2026-11-20 (088e99f)
+- the scale tables from a run alone at 2,000,000 and 4,000,000, and the runs' files (becba96)
+- the Performance section's 2,000,000-actor tables from runs alone, 2026-11-20 (7d09fc6)
+- the README's memory numbers come from the memory program's run to 4,000,000 (73a8bd6)
+- the memory sweep's data: quickjs, at its 1 GiB heap (7be6686)
+- the memory programs keep a started row when the event after it fails (73b0507)
+- the memory sweep's data: the python datamodel, 10,000 to 4,000,000 (9df1144)
+- the memory programs record a failed row, and Node's takes a quickjs heap limit (6c0eff4)
+- the memory programs measure a hibernated actor and sweep populations (a8708e6)
+- examples/memory measures an actor, a message and a delayed send (ee8602f)
+- a chat tutorial in five steps (701fd42)
+- the READMEs no longer say no release of this API is out (4138b7a)
 
 </details>

@@ -99,6 +99,8 @@ void ta_python_datamodel_free(ta_python_datamodel *datamodel) {
     Py_CLEAR(datamodel->output);
     Py_CLEAR(datamodel->failure);
     Py_CLEAR(datamodel->origintypes);
+    Py_CLEAR(datamodel->modules);
+    Py_CLEAR(datamodel->refused);
     if (datamodel->wire.pointer) {
         const ta_allocator *allocator = &datamodel->host->allocator;
         allocator->free(allocator->context, datamodel->wire.pointer, datamodel->wire.capacity);
@@ -113,6 +115,8 @@ int ta_python_datamodel_traverse(ta_python_datamodel *datamodel, visitproc visit
     Py_VISIT(datamodel->output);
     Py_VISIT(datamodel->failure);
     Py_VISIT(datamodel->origintypes);
+    Py_VISIT(datamodel->modules);
+    Py_VISIT(datamodel->refused);
     return datamodel->state ? ta_python_rows_traverse(datamodel, visit, arg) : 0;
 }
 
@@ -239,6 +243,29 @@ static ta_status ta_python_string_out(ta_python_datamodel *datamodel, PyObject *
 
 /* ---- the vtable's entries ---------------------------------------------------------------- */
 
+/* Why attach refused a chart, into core's error buffer (datamodel.h:
+ * UTF-8 from the start, `length` what it needed): the exception's text,
+ * read by core once chart_attach returns. TA_ERROR_UNSUPPORTED, or
+ * TA_ERROR_NO_MEMORY for a MemoryError. */
+static ta_status ta_python_chart_refused(ta_buffer *error) {
+    PyObject *raised = PyErr_GetRaisedException();
+    if (raised && PyErr_GivenExceptionMatches(raised, PyExc_MemoryError)) {
+        Py_DECREF(raised);
+        return TA_ERROR_NO_MEMORY;
+    }
+    PyObject *text = raised ? PyObject_Str(raised) : NULL;
+    ta_string_view view = {"", 0};
+    if (!text || ta_python_text(text, &view) < 0) PyErr_Clear();
+    if (error) {
+        size_t written = view.length < error->capacity ? view.length : error->capacity;
+        if (written) memcpy(error->pointer, view.pointer, written);
+        error->length = view.length;
+    }
+    Py_XDECREF(text);
+    Py_XDECREF(raised);
+    return TA_ERROR_UNSUPPORTED;
+}
+
 static ta_status ta_python_chart_attach(void *self, const ta_datamodel_chart *chart, void **context) {
     ta_python_datamodel *datamodel = self;
     ta_python_chart_row made = {NULL, NULL, NULL, NULL, 0, 0, 0, 0};
@@ -246,8 +273,7 @@ static ta_status ta_python_chart_attach(void *self, const ta_datamodel_chart *ch
         ta_python_drop(datamodel, made.chart);
         ta_python_drop(datamodel, made.functions);
         ta_python_drop(datamodel, made.data);
-        PyErr_Clear(); /* a chart this datamodel cannot run: the image is refused */
-        return TA_ERROR_INVALID;
+        return ta_python_chart_refused(chart->error); /* a chart this datamodel cannot run: the image is refused */
     }
     uint64_t handle = 0;
     ta_python_chart_row *row = ta_table_add(&datamodel->charts, &handle);
@@ -790,7 +816,9 @@ static ta_status ta_python_serialize(const ta_datamodel_call *call, ta_bytes *ou
     if (event && event != Py_None) {
         fields = ta_python_event_list(event);
     } else if (event) fields = Py_NewRef(Py_None);
-    if (fields) state = Py_BuildValue("{s:O,s:O}", "vars", vars, "event", fields);
+    /* the chart that wrote it: a wake into the same chart refuses a name it does not declare, a
+     * migration's deserialize (another version's chart) keeps the old bindings for migrate */
+    if (fields) state = Py_BuildValue("{s:O,s:O,s:[II]}", "vars", vars, "event", fields, "chart", chart->segment, chart->index);
     ta_status result = state ? ta_python_wire(datamodel, state, out) : TA_ERROR_UNSUPPORTED; /* stays resident */
     if (!state) (void)ta_python_failed(datamodel); /* kept if it is a KeyboardInterrupt */
     Py_XDECREF(state);
@@ -852,14 +880,41 @@ static PyObject *ta_python_event_from(ta_python_datamodel *datamodel, const ta_p
     return (PyObject *)event;
 }
 
+/* The first variable of `vars` (a dict) the chart does not declare, a
+ * new reference; NULL when it declares them all. */
+static PyObject *ta_python_undeclared(const ta_python_chart_row *chart, PyObject *vars) {
+    Py_ssize_t position = 0;
+    PyObject *name, *value;
+    while (PyDict_Next(vars, &position, &name, &value))
+        if (PySequence_Contains(chart->data, name) != 1) return Py_NewRef(name);
+    return NULL;
+}
+
+/* Whether a blob was written by `chart` itself, not by another version's
+ * (a migration): its "chart" [segment, index], or none (a blob of an
+ * earlier binding, read as the chart's own). */
+static int ta_python_blob_of(const ta_python_chart_row *chart, PyObject *state) {
+    PyObject *writer = NULL;
+    if (PyDict_GetItemStringRef(state, "chart", &writer) <= 0) return 1;
+    unsigned long segment = PyList_Check(writer) && PyList_Size(writer) == 2 ? PyLong_AsUnsignedLong(PyList_GetItem(writer, 0)) : 0;
+    unsigned long index = PyList_Check(writer) && PyList_Size(writer) == 2 ? PyLong_AsUnsignedLong(PyList_GetItem(writer, 1)) : 0;
+    PyErr_Clear();
+    Py_DECREF(writer);
+    return segment == chart->segment && index == chart->index;
+}
+
 /* A session from a blob serialize wrote, for its chart now: an instance
- * of the chart's class with the values the chart declares. Every value of
- * the blob is kept until the first event (or migrate takes it): when the
- * blob is of an older version of the chart, migrate answers them as the
- * old bindings. */
+ * of the chart's class with the values the chart declares. A blob its
+ * chart wrote that holds a name the chart does not declare (a script's
+ * variable, before scripts were function bodies) is refused
+ * (TA_ERROR_INVALID, the name kept in `refused` for the host's error).
+ * Every value of the blob is kept until the first event (or migrate
+ * takes it): when the blob is of an older version of the chart, migrate
+ * answers them as the old bindings. */
 static ta_status ta_python_deserialize(void *self, const ta_datamodel_start *start, uint64_t *out) {
     ta_python_datamodel *datamodel = self;
     ta_python_keep_origintypes(datamodel, start->system_variables);
+    Py_CLEAR(datamodel->refused);
     ta_python_chart_row *chart = ta_table_get(&datamodel->charts, (uint64_t)(uintptr_t)start->chart_context);
     PyObject *state = chart ? ta_python_value_read(datamodel->state, start->state) : NULL;
     PyObject *vars = NULL, *fields = NULL, *event = NULL, *instance = NULL;
@@ -868,6 +923,18 @@ static ta_status ta_python_deserialize(void *self, const ta_datamodel_start *sta
         PyDict_GetItemStringRef(state, "event", &fields);
     }
     int status = vars && PyDict_Check(vars) && fields ? 0 : -1;
+    PyObject *undeclared = status == 0 && ta_python_blob_of(chart, state) ? ta_python_undeclared(chart, vars) : NULL;
+    if (undeclared) {
+        datamodel->refused = PyUnicode_FromFormat("the blob holds the variable `%U`, which its chart does not declare: "
+                                                  "a blob written before a \"python\" script's names were its own",
+                                                  undeclared);
+        PyErr_Clear();
+        Py_DECREF(undeclared);
+        Py_XDECREF(fields);
+        Py_XDECREF(vars);
+        Py_DECREF(state);
+        return TA_ERROR_INVALID;
+    }
     if (status == 0) instance = ta_python_instance(datamodel, chart, start->system_variables);
     if (status == 0 && instance) event = ta_python_event_from(datamodel, chart, fields);
     if (!instance || !event || PyObject_SetAttr(instance, datamodel->state->event_key, event) < 0) status = -1;
@@ -1162,6 +1229,25 @@ static int ta_python_session_restore(ta_python_datamodel *datamodel, const ta_py
     PyObject *vars = ta_python_bytes_value(datamodel, vars_bytes);
     PyObject *fields = !vars ? NULL : event_bytes == Py_None ? Py_NewRef(Py_None) : ta_python_bytes_value(datamodel, event_bytes);
     PyObject *extra = !fields ? NULL : extra_bytes == Py_None ? Py_NewRef(Py_None) : ta_python_bytes_value(datamodel, extra_bytes);
+    PyObject *undeclared = extra && PyDict_Check(vars) ? ta_python_undeclared(chart, vars) : NULL;
+    if (undeclared) { /* a script's variable, from before scripts were function bodies */
+        PyObject *arguments = Py_BuildValue("(N)", PyUnicode_FromFormat(
+                                                       "the snapshot holds the variable `%U`, which its chart does not "
+                                                       "declare: a snapshot taken before a \"python\" script's names "
+                                                       "were its own",
+                                                       undeclared));
+        PyObject *keywords = arguments ? Py_BuildValue("{s:s}", "status", "TA_ERROR_INVALID") : NULL;
+        PyObject *error = keywords ? PyObject_Call(datamodel->state->error, arguments, keywords) : NULL;
+        if (error) PyErr_SetObject((PyObject *)Py_TYPE(error), error);
+        Py_XDECREF(error);
+        Py_XDECREF(arguments);
+        Py_XDECREF(keywords);
+        Py_DECREF(undeclared);
+        Py_XDECREF(vars);
+        Py_XDECREF(fields);
+        Py_XDECREF(extra);
+        return -1;
+    }
     PyObject *instance = extra && PyDict_Check(vars) ? PyObject_CallNoArgs(chart->chart) : NULL;
     PyObject *sys = !instance ? NULL : system == Py_None ? Py_NewRef(Py_None) : PySequence_Tuple(system);
     PyObject *event = sys ? ta_python_event_from(datamodel, chart, fields) : NULL;

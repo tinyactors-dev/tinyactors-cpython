@@ -26,8 +26,25 @@ STATUS = {
     "TA_ERROR_FATAL": -8, "TA_ERROR_ABORTED": -9,
 }
 TA_RUN_IDLE, TA_RUN_FAULT, TA_RUN_EXHAUSTED = 0, 4, 3
-# The driver's datamodel names, and the vtable names a Host answers for them.
-DATAMODELS = {"native": "python", "quickjs": "ecmascript"}
+# The driver's datamodel names (driver.md, "Datamodels"), and the vtable
+# names a Host answers for them: "python", the runtime datamodel, and
+# "quickjs", in its default realm (the Host has no realm option; the driver's
+# realm is checked, then not used).
+DATAMODELS = {"python": "python", "quickjs": "ecmascript"}
+REALMS = {"shared", "isolated"}
+# The datamodels every host of the adapter registers: a case's charts name either.
+HOST_DATAMODELS = {"python": {}, "ecmascript": {}}
+
+
+def datamodel_of(params):
+    """The driver's datamodel a call names, refused with -32602 range when
+    the adapter offers none of that name or the realm is not one."""
+    datamodel = params.get("datamodel", "quickjs")
+    if datamodel not in DATAMODELS:
+        raise DriverError(-32602, "range", "params.datamodel", "no such datamodel")
+    if datamodel == "quickjs" and params.get("realm", "shared") not in REALMS:
+        raise DriverError(-32602, "range", "params.realm", "a realm is shared or isolated")
+    return datamodel
 TYPED = {"actor.state", "actor.context", "actor.list", "actor.get", "host.stats", "host.config",
          "trace.configure", "trace.watch", "trace.unwatch", "trace.end", "trace.spans.decode"}
 
@@ -142,14 +159,12 @@ class Adapter:
     def host_create(self, params):
         if self.host is not None:
             raise DriverError(-32002, "state", "", "a host already: call host.free first")
-        datamodel = params.get("datamodel", "quickjs")
-        if datamodel not in DATAMODELS:
-            raise DriverError(-32602, "range", "params.datamodel", "no such datamodel")
+        datamodel = datamodel_of(params)
         system, processors, config = host_arguments(tinyactors.decode(params["config"]))
         self.clock = tinyactors.SimulatedClock()
         self.sends = []
         try:
-            self.host = tinyactors.Host([], system=system, io_processors=processors, config=config,
+            self.host = tinyactors.Host([], system=system, io_processors=processors, config=config, datamodels=HOST_DATAMODELS,
                                         clock=self.clock, transport=self.receive)
         except tinyactors.TinyactorsError as error:
             result = {"status": status_of(error)}
@@ -246,18 +261,20 @@ class Adapter:
     # ---- scenarios --------------------------------------------------------------
 
     def scenario_run(self, params):
-        if params.get("datamodel", "quickjs") not in DATAMODELS:
-            raise DriverError(-32602, "range", "params.datamodel", "no such datamodel")
+        datamodel_of(params)
         return {"outcome": Scenario(params["documents"]).run(params["steps"])}
 
     def w3c_run(self, params):
-        if params.get("datamodel", "quickjs") not in DATAMODELS:
-            raise DriverError(-32602, "range", "params.datamodel", "no such datamodel")
+        datamodel_of(params)
         return {"outcome": W3C(params["documents"]).run()}
 
 
 class Refused(Exception):
     """A step the host refused: the scenario fails (driver.md)."""
+
+
+class Unattached(Exception):
+    """An image the host refused to add: the outcome compile (driver.md)."""
 
 
 class Scenario:
@@ -296,7 +313,8 @@ class Scenario:
     CONFIG = {"system": {"ticksPerSecond": 1000}}
 
     def run(self, steps):
-        self.host = tinyactors.Host([], system=self.SYSTEM, config=self.CONFIG, log=self.log, clock=self.clock,
+        self.host = tinyactors.Host([], system=self.SYSTEM, config=self.CONFIG, datamodels=HOST_DATAMODELS,
+                                    log=self.log, clock=self.clock,
                                     store=self.store,
                                     migration_done=self.migration_done)
         try:
@@ -305,8 +323,8 @@ class Scenario:
                     self.step(self.host, step)
                     if self.outcome is None:
                         self.host.run_until_idle()
-                except tinyactors.CompileError as error:
-                    print("conform: a document does not compile: %s" % error, file=sys.stderr)
+                except (tinyactors.CompileError, Unattached) as error:
+                    print("conform: a document does not compile or attach: %s" % error, file=sys.stderr)
                     self.outcome = "compile"
                 except (Refused, tinyactors.TinyactorsError, MemoryError) as error:
                     print("conform: the step %r was refused: %r" % (step, error), file=sys.stderr)
@@ -323,7 +341,12 @@ class Scenario:
             missing = [name for name in step["image"] if name not in named]
             if missing:
                 raise Refused("image names documents the call does not have: %r" % missing)
-            compile_image(host, [named[name] for name in step["image"]], self.documents)
+            try:
+                compile_image(host, [named[name] for name in step["image"]], self.documents)
+            except tinyactors.CompileError:
+                raise
+            except tinyactors.TinyactorsError as error:  # a chart that cannot attach (driver.md, "The outcome")
+                raise Unattached(str(error)) from error
         elif "spawn" in step:
             self.aliases[step["spawn"]] = host.spawn(step["chart"], name=step["spawn"],
                                                      params=self.value(step.get("params"))).id
@@ -345,7 +368,7 @@ class Scenario:
             if step["restore"] not in self.snapshots:
                 raise Refused("a restore of a snapshot no step took: %s" % step["restore"])
             restored = tinyactors.Host.restore(self.snapshots[step["restore"]], [], system=self.SYSTEM,
-                                               config=self.CONFIG, log=self.log,
+                                               config=self.CONFIG, datamodels=HOST_DATAMODELS, log=self.log,
                                                clock=self.clock, store=self.store, migration_done=self.migration_done)
             host.close()
             self.host = restored  # a restart: the restored host replaces the running one
@@ -401,7 +424,8 @@ class W3C:
                   if index == 0 or document["name"].endswith(".scxml")]
         clock = tinyactors.SimulatedClock()
         self.location = self.LOCATION  # this object is the BasicHTTP processor: its location, its receive
-        host = tinyactors.Host([], system="w3c", config=self.CONFIG, io_processors={self.BASIC_HTTP: self},
+        host = tinyactors.Host([], system="w3c", config=self.CONFIG, datamodels=HOST_DATAMODELS,
+                               io_processors={self.BASIC_HTTP: self},
                                log=self.log, clock=clock)
         try:
             try:

@@ -1,0 +1,6 @@
+<scxml xmlns="http://www.w3.org/2005/07/scxml" datamodel="ecmascript" name="cart" initial="open">
+  <datamodel><data id="items" expr="[]"/></datamodel>
+  <state id="open">
+    <transition event="add"><script>items.push(_event.data);</script><log label="ecmascript" expr="items.length"/></transition>
+  </state>
+</scxml>

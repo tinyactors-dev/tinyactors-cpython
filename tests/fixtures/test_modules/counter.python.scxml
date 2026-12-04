@@ -1,0 +1,6 @@
+<scxml xmlns="http://www.w3.org/2005/07/scxml" datamodel="python" name="counter" initial="counting">
+  <datamodel><data id="count" expr="0"/></datamodel>
+  <state id="counting">
+    <transition event="add"><assign location="count" expr="tally.add(count, _event.data)"/><log label="count" expr="count"/></transition>
+  </state>
+</scxml>

@@ -6,7 +6,7 @@ import unittest
 import weakref
 
 import tinyactors
-from support import APP, Logs, fixture, host_with, processors_of
+from support import BOTH, APP, Logs, fixture, host_with, processors_of
 
 TYPE = "urn:test:echo"  # the fixtures' <invoke type="urn:test:echo">
 CLIENT = {datamodel: fixture("test_services/client.%s.scxml" % datamodel) for datamodel in ("python", "ecmascript")}
@@ -227,7 +227,8 @@ class Services(unittest.TestCase):
     def restore(self, blob, **options):
         options.setdefault("clock", tinyactors.SimulatedClock())
         return tinyactors.Host.restore(blob, [], system="t", config={"system": {"ticksPerSecond": 1000}},
-                                       io_processors=processors_of({APP: lambda send: send.fail()}), **options)
+                                       io_processors=processors_of({APP: lambda send: send.fail()}), datamodels=BOTH,
+                                       **options)
 
     def test_a_restore_starts_each_running_service_again(self):
         for datamodel in ("python", "ecmascript"):
@@ -377,7 +378,7 @@ class Services(unittest.TestCase):
 
     def test_services_must_be_a_dict(self):
         with self.assertRaises(TypeError):
-            tinyactors.Host([], system="t", services=[TYPE])
+            tinyactors.Host([], system="t", services=[TYPE], datamodels=BOTH)
 
 
 if __name__ == "__main__":

@@ -68,7 +68,7 @@ static const char ta_python_doc_compile_charts[] =
     "\n"
     "`resolver`, a callable resolver(base, source) -> str, is called at\n"
     "compile time for each static src= that is not among the sources (a\n"
-    "<script src>, an <invoke src>, a .py file of methods); it returns the\n"
+    "<script src>: a .py script or a .mjs module; an <invoke src>); it returns the\n"
     "text, or refuses by raising ResolveError, which the compiler reports at\n"
     "the line and column it names. It lives only for this call.\n"
     "\n"
@@ -123,6 +123,18 @@ static const char ta_python_doc_encode[] =
     "\n\n"
     "Part of the wire format (the README's \"Wire format\").";
 
+static const char ta_python_doc_mcp_tools[] =
+    "mcp_tools()\n"
+    "--\n"
+    "\n"
+    "The MCP tool catalog of the core this module was built with, as JSON\n"
+    "text (tinyactors-core/mcp/tools.json): every tool of the MCP server,\n"
+    "its description, input schema, annotations, the option that gates it,\n"
+    "and what runs it. tinyactors_mcp lists and forwards it; read it with\n"
+    "json.loads(tinyactors.mcp_tools()) to serve the same tools another\n"
+    "way, or to check an agent's calls against them. It is the catalog\n"
+    "@tinyactors/node ships as @tinyactors/node/mcp-tools.json.";
+
 static const char ta_python_doc_decode_traces[] =
     "decode_traces(data)\n"
     "--\n"
@@ -156,6 +168,82 @@ static const char ta_python_doc_decode[] =
     "failure."
     "\n\n"
     "Part of the wire format (the README's \"Wire format\").";
+
+static const char ta_python_doc_read_snapshot[] =
+    "read_snapshot(data)\n"
+    "--\n"
+    "\n"
+    "A Snapshot of a pack (host.snapshot()'s bytes) of this build, read\n"
+    "without a host: each live segment's region is read by core's readers,\n"
+    "which run nothing, so what it answers is the moment the snapshot was\n"
+    "taken while the live host goes on. Use it to inspect a host: its\n"
+    "actors, their states, mailboxes and delayed sends, its charts, and the\n"
+    "spans its journal kept. The bytes are copied during the call; bytes\n"
+    "that are not a snapshot of this build raise InvalidError. The\n"
+    "variables are in the datamodels' state: Host.restore reads them.";
+
+static const char ta_python_doc_snapshot[] =
+    "A snapshot read by read_snapshot(), without a host. Each method takes\n"
+    "a live segment's index (IndexError for another), and those about an\n"
+    "actor its handle in the segment, from actors(segment). It holds a\n"
+    "private copy of the pack and of each segment's region.";
+
+static const char ta_python_doc_snapshot_system_id[] = "The host's system id, as the pack holds it.";
+static const char ta_python_doc_snapshot_datamodel[] = "The label of the datamodels' state (state).";
+static const char ta_python_doc_snapshot_time[] = "The host's time when it was packed, in its ticks.";
+static const char ta_python_doc_snapshot_segments[] = "How many segments the host had, retired ones included.";
+static const char ta_python_doc_snapshot_state[] = "The datamodels' state as packed, bytes; Host.restore reads it.";
+
+static const char ta_python_doc_snapshot_actors[] =
+    "actors(segment)\n--\n\nThe handles of the segment's actors, in slot order: give one to\n"
+    "actor(), configuration(), mailbox() or timers().";
+static const char ta_python_doc_snapshot_actor[] =
+    "actor(segment, handle)\n--\n\nAn actor: a dict of session, name (None for none), chart (its index\n"
+    "in the image), chart_name, status (idle, runnable, waiting_workspace,\n"
+    "waiting_ack, done, hibernated), parent (the invoking session, or None),\n"
+    "mailbox, invocations and services (0 while hibernated).";
+static const char ta_python_doc_snapshot_configuration[] =
+    "configuration(segment, handle)\n--\n\nThe actor's active states, as indices of its chart's states\n"
+    "(charts(segment)), in document order; [] while it is hibernated.";
+static const char ta_python_doc_snapshot_mailbox[] =
+    "mailbox(segment, handle)\n--\n\nThe events waiting in the actor's mailbox, in the order it takes\n"
+    "them: a list of {event, sendid}, sendid None for none.";
+static const char ta_python_doc_snapshot_timers[] =
+    "timers(segment, handle)\n--\n\nThe actor's pending delayed sends in firing order: a list of {due,\n"
+    "event, sendid}, due in the system's ticks (stats(segment)'s\n"
+    "ticks_per_second).";
+static const char ta_python_doc_snapshot_stats[] =
+    "stats(segment)\n--\n\nThe segment's counters: now, ticks_per_second, next_deadline (2**64-1\n"
+    "for none), actors, hibernated, runnable, events, timers, requests,\n"
+    "region_bytes and wall_ns (the wall clock given with now at the\n"
+    "segment's last advance, Unix epoch nanoseconds; 0 for never).";
+static const char ta_python_doc_snapshot_charts[] =
+    "charts(segment)\n--\n\nThe charts of the segment's image, each {name, datamodel, states,\n"
+    "transitions, data}: states {id, kind, parent} in document order (0 is\n"
+    "the <scxml> root), transitions {source, type, events, cond, targets}\n"
+    "(events the names or prefixes they match, * for any), data the <data>\n"
+    "ids.";
+static const char ta_python_doc_snapshot_trace_kept[] =
+    "trace_kept(segment)\n--\n\nThe trace records the segment's journal kept: {records,\n"
+    "acknowledged_records, bytes, acknowledged_bytes, lost}, or None when it\n"
+    "does not trace.";
+static const char ta_python_doc_snapshot_traces[] =
+    "traces(segment)\n--\n\nThe spans of those records as an OTLP ExportTraceServiceRequest\n"
+    "(decode_traces() reads it), or None when the segment does not trace.\n"
+    "Times are wall time, each record's tick placed by the segment's own\n"
+    "now and wall_ns (stats()); of the records a host had already exported\n"
+    "it reads no name or value given at run time: an event is named from\n"
+    "the image, a microstep by its macrostep, an actor by its record.";
+
+static const char ta_python_doc_snapshot_request[] =
+    "request(method, params=None, /)\n--\n\nAny method of core's snapshot reader\n"
+    "(tinyactors-core/docs/snapshot-requests.md) with its params, a dict:\n"
+    "the readers a segment at a time and what a tool asks of the whole\n"
+    "snapshot (snapshot.summary, snapshot.actors filtered and paged,\n"
+    "snapshot.chart with the actors in each state, snapshot.spans\n"
+    "filtered). Its result in core's shapes (camelCase keys), the shapes\n"
+    "every language's MCP server forwards; an error reply raises a\n"
+    "TinyactorsError with core's code, reason and path.";
 
 static const char ta_python_doc_compiled[] =
     "The result of compile_charts or compile_system: an image and the\n"
@@ -193,7 +281,7 @@ static const char ta_python_doc_compiled_close[] =
     "a fallback.";
 
 static const char ta_python_doc_host[] =
-    "Host(charts, *, system, io_processors=None, config=None, clock=None, log=None, telemetry=None, services=None, transport=None, on_done=None, on_error=None, on_handler_error=None, migrated=None, migration_done=None, store=None, resident=None)\n"
+    "Host(charts, *, system, io_processors=None, config=None, clock=None, log=None, telemetry=None, services=None, transport=None, on_done=None, on_error=None, on_handler_error=None, migrated=None, migration_done=None, store=None, resident=None, datamodels=None, modules=None)\n"
     "--\n"
     "\n"
     "A host: the object that holds actors and runs their charts, many actor\n"
@@ -239,6 +327,23 @@ static const char ta_python_doc_host[] =
     "- telemetry: handler(signal, data) with OTLP bytes, signal\n"
     "  \"traces\" or \"logs\".\n"
     "- clock: a SimulatedClock, for tests; the real clock otherwise.\n"
+    "- datamodels: the datamodels the host registers, in order, each\n"
+    "  name with its options: {\"ecmascript\": {\"max_ops\": ..., \"memory_limit\":\n"
+    "  ..., \"stack_limit\": ..., \"realm\": \"shared\" or \"isolated\"}, \"python\":\n"
+    "  {}}. Without it, {\"ecmascript\": {}}: charts of\n"
+    "  datamodel=\"ecmascript\" run on QuickJS, a sandbox bounded by those\n"
+    "  limits (0: QuickJS's default); a chart of a datamodel the host does not\n"
+    "  register is refused when its image is added, naming both. Name\n"
+    "  \"python\" for charts whose code is Python, trusted code that runs in\n"
+    "  this interpreter. An unknown name or option is a TypeError.\n"
+    "- modules: {name: module}, the logic \"python\" charts call: a module\n"
+    "  is any object (a Python module, a class, a SimpleNamespace) whose\n"
+    "  public attributes that are plain functions are its functions, taken\n"
+    "  once here; an async def or a generator is a TypeError. A chart calls\n"
+    "  pricing.total(order), which runs pricing.total(session, order) with\n"
+    "  a SessionView of the evaluating session first: it reads and writes\n"
+    "  the variables the chart declares and offers In(). Values cross by\n"
+    "  copy both ways; a function does not call the host.\n"
     "\n"
     "Handlers get no host: each view and record has `.host`. A plain\n"
     "function handler gets a thin view, valid until the batch is\n"
@@ -273,6 +378,39 @@ static const char ta_python_doc_host_next_deadline[] =
     "it is due, None when there is none. With a SimulatedClock, which arms\n"
     "no timer, increment the clock by it to move straight to the next thing\n"
     "that happens.";
+
+static const char ta_python_doc_host_now[] =
+    "now()\n"
+    "--\n"
+    "\n"
+    "The host's clock in seconds (a float), as it reads now: the clock of\n"
+    "next_deadline, actor_get's due times and snapshots. On a SimulatedClock\n"
+    "it is the simulated time; otherwise a monotonic clock whose zero means\n"
+    "nothing, so compare readings, never the time of day. A restored host's\n"
+    "clock goes on from its snapshot's time, so its reading is not its\n"
+    "clock's own: a journal of the inputs that came after a snapshot records\n"
+    "host.now() with each, and a replay on a restored host on a\n"
+    "SimulatedClock moves it with clock.increment(entry_time - host.now())\n"
+    "before it gives the input. It reads, and advances nothing; a closed\n"
+    "host raises TinyactorsError (TA_ERROR_STATE).";
+
+static const char ta_python_doc_host_quickjs_heap_bytes[] =
+    "The bytes quickjs's heap holds now, every \"ecmascript\" actor's\n"
+    "together, read on each access (cheap): what its 1 GiB limit bounds.\n"
+    "None once the host is closed.";
+
+static const char ta_python_doc_host_quickjs_heap_blocks[] =
+    "The blocks quickjs's heap is in, read on each access (cheap). The C\n"
+    "library keeps a header of two words (16 B on a 64-bit machine) beside\n"
+    "each, so the engine holds quickjs_heap_bytes + 16 * quickjs_heap_blocks\n"
+    "of the process's memory. None once the host is closed.";
+
+static const char ta_python_doc_binding_memory[] =
+    "_binding_memory(host, /)\n"
+    "--\n"
+    "\n"
+    "For the binding's tests, no public API: the bytes, the peak and the\n"
+    "blocks of a Host's own tables, arena and writers.";
 
 static const char ta_python_doc_host_add_image[] =
     "add_image(image, /)\n"
@@ -514,13 +652,14 @@ static const char ta_python_doc_host_snapshot[] =
     "Part of operating a host (the README's \"Operating a host\").";
 
 static const char ta_python_doc_host_restore[] =
-    "restore(snapshot, charts, *, system, io_processors=None, config=None, clock=None, log=None, telemetry=None, services=None, transport=None, on_done=None, on_error=None, on_handler_error=None, migrated=None, migration_done=None, store=None, resident=None)\n"
+    "restore(snapshot, charts, *, system, io_processors=None, config=None, clock=None, log=None, telemetry=None, services=None, transport=None, on_done=None, on_error=None, on_handler_error=None, migrated=None, migration_done=None, store=None, resident=None, datamodels=None, modules=None)\n"
     "--\n"
     "\n"
     "A new Host running a snapshot of Host.snapshot.\n"
     "\n"
     "Pass what Host() takes: the system the snapshot was taken with (its\n"
-    "id must match), its config, and the handlers. `charts` are the images\n"
+    "id must match), its config, its datamodels (each whose state the\n"
+    "snapshot holds), its modules, and the handlers. `charts` are the images\n"
     "you run now: those the snapshot holds already are kept, the others\n"
     "are added as new versions (Host.migrate moves actors to them). Its clock goes on from the snapshot's\n"
     "time. At its first run each invocation of a service that was running\n"
@@ -694,7 +833,9 @@ static const char ta_python_doc_typed_host_stats[] =
     "\n"
     "The result is {\"host\": {...}, \"charts\": [...]}. The host's: segments,\n"
     "actors, hibernated, runnable, migrations, regionBytes (core's memory for\n"
-    "the live segments), delivered, routed, migrated, retired, fuelClock.\n"
+    "the live segments), delivered, routed, migrated, retired, fuelClock,\n"
+    "allocatedBytes, allocatedPeak, allocations (what the host holds through\n"
+    "its allocator now, the most it held, the blocks it allocated).\n"
     "Each chart's, summed over its versions: name, actors, hibernated,\n"
     "spawned, ended, turns, macrosteps, fuel, errorsExecution,\n"
     "errorsCommunication, errorsPlatform, faults. Use it for a dashboard or a\n"
@@ -1109,6 +1250,19 @@ static const char ta_python_doc_event_data[] =
 static const char ta_python_doc_event_raw[] =
     "The message as the I/O processor read it (an HTTP request, say), or\n"
     "None: for a chart that needs more than the event's data.";
+
+static const char ta_python_doc_session_view[] =
+    "The session a module function gets first, for the call: what a\n"
+    "\"python\" chart's pricing.total(order) gives pricing.total(session,\n"
+    "order).\n"
+    "\n"
+    "session.name reads the variable `name` the chart declares (a <data> id\n"
+    "or a <foreach> name) and session.name = value writes it, a copy each\n"
+    "way, as values cross between an actor and the application;\n"
+    "session.In(state) is In(). _event and the system variables are not\n"
+    "read through it: the chart passes them as arguments. Once the function\n"
+    "returns the view refuses every use (StaleError): keep values, not the\n"
+    "view.";
 
 static const char ta_python_doc_in[] =
     "In(state, /)\n"

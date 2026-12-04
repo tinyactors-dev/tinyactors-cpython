@@ -20,22 +20,34 @@ clients; a new database has the workspace `acme`, owned by `ada`.
 
 | File | What it is |
 |---|---|
-| `charts/workspace.scxml`, `workspace.py` | a workspace: the collection actor that decides which rooms exist |
-| `charts/room.scxml`, `room.py` | a room: its members and recent messages; it saves itself and announces itself to its workspace when it starts |
-| `charts/connection.scxml`, `connection.py` | one actor per open socket: what the client sends goes to the actor it is for, what actors answer goes to the client |
+| `charts/workspace.scxml`, `workspace_rules.py` | a workspace: the collection actor that decides which rooms exist |
+| `charts/room.scxml`, `room_rules.py` | a room: its members and recent messages; it saves itself and announces itself to its workspace when it starts |
+| `charts/connection.scxml`, `connection_rules.py` | one actor per open socket: what the client sends goes to the actor it is for, what actors answer goes to the client |
 | `processors.py` | the I/O processors, one per external system: `chat:gateway` (the sockets), `chat:db` (SQLite), `chat:inbox` (direct messages) |
 | `main.py` | the server: compile the charts once, make the host, spawn what the database holds, serve the sockets |
 | `test_chat.py` | the tests: each behaviour end to end, with recording sockets, and the server over TCP |
 
-The logic is in the charts. A chart's `.py` helper (`<script src>`)
-holds the functions its expressions call, each taking the session's
-values as arguments, so the chart reads as what happens and the helper
-as how. The processors do I/O and nothing else: they decide nothing
+The charts say what happens; their logic is in host modules. Each
+`*_rules.py` is a plain Python module that `main.py` gives the host
+(`modules={"workspace_rules": ..., "room_rules": ..., "connection_rules":
+...}`), and a chart calls its functions by the module's name
+(`room_rules.sender(_event.origin)`): each gets the session first, a view
+of the chart's variables, then the chart's arguments, so the chart reads
+as what happens and the module as how. The charts hold no Python code of
+their own. The processors do I/O and nothing else: they decide nothing
 about rooms or members. The binding's `Spawner`, configured under the
 type `spawn`, starts a room when its workspace sends it one. A name has
-one owner: the workspace is the only actor that spawns its rooms' names,
-and it keeps the spawns it asked for in `creating` (keyed by the spawn's
-sendid), so it never asks twice for a name.
+one owner: the workspace is the only actor that spawns its rooms' names.
+A macrostep is atomic, so the workspace adds a room's name to its
+`rooms` in the transition that sends the spawn, and refuses a second
+`room.create` for a name in `rooms` even before `spawned` comes; it keeps
+the spawns it asked for in `creating` (keyed by the spawn's sendid), to
+tell who asked when `spawned` comes, or to take the name out of `rooms`
+again when the spawn fails (`error.communication`).
+
+A chart's payloads are `<param>`s: each `<param name expr>` of a `<send>`
+is a field of the receiver's `_event.data`, and `<content expr>` is left
+for a value a module makes whole (`frame` in `connection_rules.py`).
 
 The host keeps at most `--resident` actors in memory; the others are
 blobs in an SQLite store (`store=`, `resident=`), woken when an event
@@ -69,12 +81,13 @@ three ways, chosen per kind of actor. This application uses each:
 Actor names use only characters that need no percent-encoding in an
 address (letters, digits, `-`, `.`, `_`, `~`), with `.` between their
 parts: `workspace.<id>`, `room.<workspace>.<name>`. A chart writes the
-address as plain text (`room_address` in `connection.py`), and the
+address as plain text (`room_address` in `connection_rules.py`), and the
 workspace refuses a room name with any character outside `a`-`z`,
-`0`-`9` and `-` (`valid_name` in `workspace.py`).
+`0`-`9` and `-` (`_valid_name` in `workspace_rules.py`, private: a module's
+functions whose names start with `_` are not the charts').
 
 A room keys its members by the fragment of `_event.origin`
-(`sender` in `room.py`), so one connection is one member whichever form
+(`sender` in `room_rules.py`), so one connection is one member whichever form
 the origin has
 ([Keying a table by the sender](../../docs/guide/missing-actors.md#keying-a-table-by-the-sender)).
 

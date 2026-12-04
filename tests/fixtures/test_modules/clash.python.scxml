@@ -1,0 +1,4 @@
+<scxml xmlns="http://www.w3.org/2005/07/scxml" datamodel="python" name="clash" initial="s">
+  <datamodel><data id="pricing" expr="0"/></datamodel>
+  <state id="s"/>
+</scxml>

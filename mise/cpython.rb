@@ -22,14 +22,15 @@ module CPython
   # The suite's set `mise run test` runs (`--milestone`, a set of
   # tinyactors-test/suites/milestones.txt), named here and nowhere else.
   # Which set the binding is held to now is in ROADMAP.md.
-  MILESTONE = 'M4'
+  MILESTONE = 'M6'
   # What of that set `mise run test` runs now: the suites (`--suite`) and
   # the datamodels the adapter passes so far. It grows with the plan
-  # (ROADMAP.md, "Plan and progress"): M4's protocol vectors, the W3C
-  # suite (M2: on the native datamodel less the tests
-  # tinyactors-test/suites/w3c/skip-python.txt names) and every scenario
-  # (invoke, hibernate, migrate, snapshot) pass on both datamodels.
-  GATE = { suites: %w[protocol w3c scenarios], datamodels: %w[native quickjs] }.freeze
+  # (ROADMAP.md, "Plan and progress"): M4's protocol vectors and every
+  # scenario (invoke, hibernate, migrate, snapshot, and M6's portable
+  # modules, M5 adding none) pass on both
+  # datamodels, and the W3C suite (M2) on quickjs (the runner leaves it out
+  # on "python").
+  GATE = { suites: %w[protocol w3c scenarios], datamodels: %w[python quickjs] }.freeze
 
   # The extension's C (AGENTS.md, "Layout"), and the flags every file of it
   # compiles with: all of its warnings are errors, and nothing but
@@ -126,6 +127,24 @@ module CPython
     end
   end
 
+  # ta-layout, core's tools/layout/layout.c built against the same
+  # amalgamation into build/ta-layout: the region ta_system_layout carves
+  # for an image and a config, which the memory example's test checks its
+  # core columns with (docs/proposals/memory-accounting.md, O2). A program,
+  # not the extension: the C library is its own to call. It links the core
+  # objects the extension links but quickjs's, which needs libm and which
+  # it does not call.
+  LAYOUT_SOURCE = ROOT.join('../tinyactors-core/tools/layout/layout.c').expand_path
+  LAYOUT = BUILD.join('ta-layout')
+  LAYOUT_FLAGS = %w[-std=c11 -Wall -Wextra -Wconversion -Werror -O2].freeze
+
+  def build_layout(target, core)
+    object = compile(target, LAYOUT_SOURCE.to_s, BUILD.join('objects/layout/layout.o'), [*LAYOUT_FLAGS, "-I#{CORE_BUILD}"])
+    used = core.reject { |path| File.basename(path.to_s).start_with?('tinyactors_datamodel_ecmascript') }
+    target.program([object, *used].map(&:to_s), into: LAYOUT.to_s)
+    LAYOUT
+  end
+
   # The extension for one interpreter: src/ against its Python.h, linked
   # with core's objects into a module CPython loads (Target#plugin: the
   # interpreter provides the C API's symbols).
@@ -166,13 +185,26 @@ module CPython
   def support_include
     directory = BUILD.join('generated')
     directory.mkpath
-    literal = ROOT.join(SUPPORT).read.each_line.map do |line|
+    literal = c_literal(ROOT.join(SUPPORT).read)
+    include = directory.join('support.inc')
+    include.write(literal) unless include.file? && include.read == literal
+    catalog = c_literal(MCP_CATALOG.read)
+    tools = directory.join('mcp_tools.inc')
+    tools.write(catalog) unless tools.file? && tools.read == catalog
+    directory
+  end
+
+  # The MCP tool catalog of the core this module builds (tinyactors-core/mcp/tools.json,
+  # docs/adr/0021): src/module.c includes it as mcp_tools.inc, and tinyactors.mcp_tools()
+  # returns its text, so a server and the requests it forwards come from one release.
+  MCP_CATALOG = ROOT.join('../tinyactors-core/mcp/tools.json').expand_path
+
+  # A text as one C string literal, a line at a time.
+  def c_literal(text)
+    text.each_line.map do |line|
       escaped = line.chomp.gsub('\\') { '\\\\' }.gsub('"') { '\\"' }
       "\"#{escaped}\\n\"\n"
     end.join
-    include = directory.join('support.inc')
-    include.write(literal) unless include.file? && include.read == literal
-    directory
   end
 
   # A stress tool on both datamodels against the abi3 build: N actors, at

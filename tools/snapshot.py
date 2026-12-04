@@ -177,7 +177,7 @@ def main():
     real = Payments(decline=False)
     live_clock = tinyactors.SimulatedClock()
     with tinyactors.compile_charts([("order.scxml", v1)]) as compiled:
-        host = tinyactors.Host(compiled, system="orders", config=config, log=live.log, clock=live_clock,
+        host = tinyactors.Host(compiled, system="orders", config=config, datamodels={options.datamodel: {}}, log=live.log, clock=live_clock,
                                services={PAYMENT: real.start}, store=live_store, resident=options.resident)
     sessions = array.array("Q")
     sent = array.array("I", bytes(4 * options.actors))       # events before the snapshot
@@ -244,7 +244,7 @@ def main():
     stand_in = Payments(decline=True)
     copy_clock = tinyactors.SimulatedClock()  # a clock of its own: the copy's time is not the live host's
     started = time.perf_counter()
-    rehearsal = tinyactors.Host.restore(blob, [], system="orders", config=config, log=copy.log,
+    rehearsal = tinyactors.Host.restore(blob, [], system="orders", config=config, datamodels={options.datamodel: {}}, log=copy.log,
                                         migrated=copy.migrated, clock=copy_clock, services={PAYMENT: stand_in.start},
                                         migration_done=lambda result: setattr(copy, "migration_done", result),
                                         store=copy_store, resident=options.resident)

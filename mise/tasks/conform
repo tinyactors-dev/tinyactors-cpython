@@ -1,10 +1,10 @@
 #!/usr/bin/env ruby
-#MISE description="Run the conformance suite against the adapter (python -m conform) as a binding (--kind binding), on the native datamodel and on quickjs; arguments go to the runner (--suite protocol, ...)"
+#MISE description="Run the conformance suite against the adapter (python -m conform) as a binding (--kind binding), on the runtime datamodel (python) and on quickjs; arguments go to the runner (--suite protocol, ...)"
 #USAGE arg "[argument]..." var=#true help="options for the runner: --milestone, --suite, --timeout, --skip (tinyactors-test/README.md)"
 # vim:ft=ruby
 
 # The differential run (AGENTS.md, "Tasks"): the same suite on the
-# native "python" datamodel and on quickjs, and both must pass. The kind is
+# runtime datamodel, the driver's "python", and on quickjs, and both must pass. The kind is
 # stated here, by the project that runs the suite, not by the adapter
 # (tinyactors-test/docs/driver.md, "Kinds"). The adapter runs on the pinned
 # interpreter, by path: the runner is tinyactors-test's task, whose PATH has
@@ -30,7 +30,9 @@ end
 # abi3 build, the one the wheel ships.
 python = CPython.pinned('python')
 options = ARGV.reject { |argument| argument == '--' }
-datamodels = ENV.fetch('TA_PYTHON_DATAMODELS', 'native,quickjs').split(',')
+datamodels = ENV.fetch('TA_PYTHON_DATAMODELS', CPython::GATE[:datamodels].join(',')).split(',')
+# The runner runs the W3C suite on quickjs only and leaves it out on
+# "python", which runs the protocol vectors and the scenarios.
 datamodels.each do |datamodel|
   puts "conform: #{datamodel}"
   CPython.run('mise', 'run', '//tinyactors-test:run', '--', '--kind', 'binding', '--datamodel', datamodel, *options,

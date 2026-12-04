@@ -1,3 +1,3 @@
-def f(x):
-    return x
+greeting = "hello"
+count = len(greeting)
 import os

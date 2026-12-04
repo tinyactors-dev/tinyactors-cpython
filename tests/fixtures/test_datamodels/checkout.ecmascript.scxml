@@ -1,0 +1,8 @@
+<scxml xmlns="http://www.w3.org/2005/07/scxml" datamodel="ecmascript" name="checkout" initial="open">
+  <datamodel><data id="total" expr="0"/></datamodel>
+  <state id="open">
+    <transition event="pay"><assign location="total" expr="_event.data.amount"/>
+      <send type="urn:test:app" event="charge"><content expr="({amount: total, currency: 'EUR'})"/></send>
+    </transition>
+  </state>
+</scxml>

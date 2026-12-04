@@ -29,6 +29,30 @@ static void ta_python_free(void *context, void *block, size_t size) {
 
 static const ta_allocator ta_python_allocator = {NULL, ta_python_alloc, ta_python_free};
 
+/* The binding's own blocks, counted on their way to the raw allocator
+ * (extension.h, ta_python_counted); free is given the size, so no header. */
+static void *ta_python_counted_alloc(void *context, size_t size, size_t align) {
+    ta_python_counted *counted = (ta_python_counted *)context;
+    void *block = ta_python_alloc(NULL, size, align);
+    if (block) {
+        counted->bytes += size;
+        counted->blocks++;
+        if (counted->bytes > counted->peak) counted->peak = counted->bytes;
+    }
+    return block;
+}
+
+static void ta_python_counted_free(void *context, void *block, size_t size) {
+    if (!block) return;
+    ta_python_counted *counted = (ta_python_counted *)context;
+    ta_python_free(NULL, block, size);
+    counted->bytes -= size;
+}
+
+ta_allocator ta_python_counted_allocator(ta_python_counted *counted) {
+    return (ta_allocator){counted, ta_python_counted_alloc, ta_python_counted_free};
+}
+
 /* A writer in `room` growing through `allocator`, or the host's raw
  * allocator (tinyactors.encode, which has no host). */
 void ta_python_cbor_init(ta_cbor_writer *writer, const ta_python_room *room) {
@@ -51,6 +75,50 @@ static PyObject *ta_python_error_new(ta_python_module_state *state, PyObject *ar
     return PyObject_Call(state->error, arguments, keywords);
 }
 
+PyObject *ta_python_trace_history(ta_host_trace_history_input *input) {
+    input->allocator = &ta_python_allocator;
+    ta_buffer probe = {NULL, 0, 0};
+    ta_status status = ta_host_trace_history(input, &probe);
+    if (status == TA_ERROR_STATE) Py_RETURN_NONE; /* the system does not trace */
+    if (status != TA_OK && status != TA_ERROR_NO_MEMORY) {
+        PyErr_Format(PyExc_RuntimeError, "the journal's records could not be written as spans: %s", ta_status_name(status));
+        return NULL;
+    }
+    PyObject *bytes = PyBytes_FromStringAndSize(NULL, (Py_ssize_t)probe.length);
+    if (!bytes || !probe.length) return bytes;
+    ta_buffer room = {PyBytes_AsString(bytes), probe.length, 0};
+    status = ta_host_trace_history(input, &room);
+    if (status != TA_OK) {
+        Py_DECREF(bytes);
+        PyErr_Format(PyExc_RuntimeError, "the journal's records could not be written as spans: %s", ta_status_name(status));
+        return NULL;
+    }
+    return bytes;
+}
+
+PyObject *ta_python_snapshot_answer(const ta_python_snapshot_asking *asking) {
+    ta_host_snapshot_request request = {sizeof request, 0, asking->message, &ta_python_allocator};
+    PyObject *reply = PyByteArray_FromStringAndSize(NULL, 16384);
+    for (int tries = 0; reply && tries < 2; tries++) {
+        ta_buffer room = {PyByteArray_AsString(reply), (size_t)PyByteArray_Size(reply), 0};
+        ta_status status = ta_host_snapshot_reader_request(asking->reader, &request, &room);
+        if (status == TA_OK) {
+            if (PyByteArray_Resize(reply, (Py_ssize_t)room.length) < 0) Py_CLEAR(reply);
+            return reply;
+        }
+        if (status != TA_ERROR_NO_MEMORY || room.length <= room.capacity) {
+            Py_DECREF(reply);
+            if (status == TA_ERROR_NO_MEMORY) return PyErr_NoMemory();
+            PyErr_Format(PyExc_RuntimeError, "the snapshot request could not be answered: %s", ta_status_name(status));
+            return NULL;
+        }
+        if (PyByteArray_Resize(reply, (Py_ssize_t)room.length) < 0) Py_CLEAR(reply); /* the room it needs */
+    }
+    Py_XDECREF(reply);
+    if (!PyErr_Occurred()) PyErr_NoMemory();
+    return NULL;
+}
+
 void ta_python_raise_status(ta_python_module_state *state, ta_status status) {
     if (status == TA_ERROR_NO_MEMORY) {
         PyErr_NoMemory();
@@ -66,6 +134,32 @@ void ta_python_raise_status(ta_python_module_state *state, ta_status status) {
         PyErr_SetObject(state->error, error);
         Py_DECREF(error);
     }
+}
+
+/* ta_host_add_image, a chart's refusal raised with the host's sentence
+ * (TA_ERROR_UNSUPPORTED: the chart and why) and any other with its status.
+ * The sentence's room is the call's arena. */
+ta_status ta_python_add_image(ta_python_host *host, ta_bytes image, uint32_t *segment) {
+    enum { TA_PYTHON_REFUSAL_ROOM = 1024 };
+    char *room = ta_growable_arena_alloc(&host->arena, TA_PYTHON_REFUSAL_ROOM, 1);
+    ta_buffer refusal = {room, room ? TA_PYTHON_REFUSAL_ROOM : 0, 0};
+    ta_status status = ta_host_add_image(host->host, &(ta_host_image_input){image, &refusal}, segment);
+    if (status == TA_OK) return status;
+    if (status != TA_ERROR_UNSUPPORTED || refusal.length == 0) {
+        ta_python_raise_status(host->state, status);
+        return status;
+    }
+    Py_ssize_t length = (Py_ssize_t)(refusal.length < refusal.capacity ? refusal.length : refusal.capacity);
+    PyObject *keywords = Py_BuildValue("{s:s}", "status", ta_status_name(status));
+    PyObject *arguments = keywords ? Py_BuildValue("(s#)", room, length) : NULL;
+    PyObject *error = arguments ? ta_python_error_new(host->state, arguments, keywords) : NULL;
+    Py_XDECREF(arguments);
+    Py_XDECREF(keywords);
+    if (error) {
+        PyErr_SetObject(host->state->error, error);
+        Py_DECREF(error);
+    }
+    return status;
 }
 
 /* {"code", "message", "data": {"reason", "path"}} as core wrote it. */
@@ -102,6 +196,19 @@ int ta_python_enter(ta_python_host *host, ta_python_call *call) {
     }
     if (PyThread_get_thread_ident() != host->thread) { /* bindings.md, section 5 */
         PyErr_SetString(host->state->error, "a Host is called only from the thread that made it");
+        return -1;
+    }
+    if (host->calling) { /* a module function a chart called: the host is in a run */
+        PyObject *arguments = Py_BuildValue("(s)", "a module function does not call its host: it runs inside an "
+                                                   "evaluation of the chart that called it");
+        PyObject *keywords = arguments ? Py_BuildValue("{s:s}", "status", "TA_ERROR_STATE") : NULL;
+        PyObject *error = keywords ? ta_python_error_new(host->state, arguments, keywords) : NULL;
+        Py_XDECREF(arguments);
+        Py_XDECREF(keywords);
+        if (error) {
+            PyErr_SetObject((PyObject *)Py_TYPE(error), error);
+            Py_DECREF(error);
+        }
         return -1;
     }
     call->host = host;
@@ -217,17 +324,18 @@ int ta_python_host_payload(ta_python_host *host, ta_python_payload_for *target) 
 }
 
 void ta_python_host_payload_release(ta_python_host *host, ta_payload payload, uint32_t datamodel) {
-    if (!payload || datamodel >= TA_PYTHON_DATAMODELS) return;
+    if (!payload || datamodel >= TA_PYTHON_DATAMODELS || !host->datamodels[datamodel].vtable) return;
     host->datamodels[datamodel].vtable->release(host->datamodels[datamodel].datamodel, payload);
 }
 
 PyObject *ta_python_host_payload_value(ta_python_host *host, const ta_python_payload_of *payload) {
-    if (!payload->payload) return Py_NewRef(Py_None);
-    if (payload->datamodel == TA_PYTHON_DATAMODEL_PYTHON) {
+    if (!payload->payload || payload->datamodel >= host->registered_count) return Py_NewRef(Py_None);
+    uint32_t kind = host->registered_kinds[payload->datamodel];
+    if (kind == TA_PYTHON_DATAMODEL_PYTHON) {
         PyObject *value = ta_python_payload_value(&host->python, payload->payload);
         return Py_NewRef(value ? value : Py_None);
     }
-    if (payload->datamodel == TA_PYTHON_DATAMODEL_ECMASCRIPT) {
+    if (kind == TA_PYTHON_DATAMODEL_ECMASCRIPT) {
         ta_bytes cbor; /* quickjs's, until its next call: read at once */
         ta_status status = ta_datamodel_ecmascript_payload_to_cbor(host->ecmascript, payload->payload, &cbor);
         if (status != TA_OK) {
@@ -390,6 +498,19 @@ typedef struct ta_python_restoring {
     ta_string_view system_id; /* the snapshot's, in the pack */
 } ta_python_restoring;
 
+/* The snapshot's datamodels' state (a dict by name, in the order the host
+ * that took it registered them) names this host's datamodels in its order. */
+static int ta_python_same_datamodels(ta_python_host *host, PyObject *state) {
+    if ((uint32_t)PyDict_Size(state) != host->registered_count) return 0;
+    PyObject *key, *value;
+    Py_ssize_t position = 0;
+    for (uint32_t i = 0; PyDict_Next(state, &position, &key, &value); i++) {
+        const char *name = host->registered_kinds[i] == TA_PYTHON_DATAMODEL_PYTHON ? "python" : "ecmascript";
+        if (!PyUnicode_Check(key) || PyUnicode_CompareWithASCIIString(key, name) != 0) return 0;
+    }
+    return 1;
+}
+
 static ta_status ta_python_host_restore_core(ta_python_host *host, ta_python_restoring *restoring) {
     ta_host_snapshot_contents contents;
     memset(&contents, 0, sizeof contents);
@@ -419,13 +540,20 @@ static ta_status ta_python_host_restore_core(ta_python_host *host, ta_python_res
     /* the datamodels' handles valid again before the first run */
     PyObject *state = ta_python_value_read(host->state, (ta_bytes){contents.state, contents.state_length});
     PyObject *python = NULL, *ecmascript = NULL;
-    int ok = state && PyDict_Check(state) && PyDict_GetItemStringRef(state, "python", &python) > 0 &&
-             PyDict_GetItemStringRef(state, "ecmascript", &ecmascript) > 0 && PyBytes_Check(python) &&
-             PyBytes_Check(ecmascript);
+    int ok = state && PyDict_Check(state) && PyDict_GetItemStringRef(state, "python", &python) >= 0 &&
+             PyDict_GetItemStringRef(state, "ecmascript", &ecmascript) >= 0 && (!python || PyBytes_Check(python)) &&
+             (!ecmascript || PyBytes_Check(ecmascript));
     if (!ok && !PyErr_Occurred()) PyErr_SetString(PyExc_ValueError, "not a snapshot of a tinyactors.Host");
-    if (ok) ok = ta_python_datamodel_restore(&host->python, (ta_bytes){PyBytes_AsString(python),
-                                                                         (size_t)PyBytes_Size(python)}) == 0;
-    if (ok) {
+    /* the datamodels the snapshot was taken with, in their order: core numbers a payload's datamodel
+       by its place in the host's list */
+    if (ok && !ta_python_same_datamodels(host, state)) {
+        PyErr_SetString(PyExc_ValueError, "the snapshot was taken with other datamodels: restore it with the "
+                                          "datamodels= it was taken with, in the same order");
+        ok = 0;
+    }
+    if (ok && python) ok = ta_python_datamodel_restore(&host->python, (ta_bytes){PyBytes_AsString(python),
+                                                                                   (size_t)PyBytes_Size(python)}) == 0;
+    if (ok && ecmascript) {
         ta_status restored = ta_datamodel_ecmascript_restore(host->ecmascript,
                                                              (ta_bytes){PyBytes_AsString(ecmascript),
                                                                         (size_t)PyBytes_Size(ecmascript)});
@@ -534,12 +662,9 @@ static int ta_python_host_add_charts(ta_python_host *host, PyObject *charts, con
         }
         ta_bytes image = {view.buf, (size_t)view.len};
         uint32_t segment = 0;
-        ta_status added = ta_python_pack_has(pack, image) ? TA_OK : ta_host_add_image(host->host, image, &segment);
+        ta_status added = ta_python_pack_has(pack, image) ? TA_OK : ta_python_add_image(host, image, &segment);
         PyBuffer_Release(&view);
-        if (added != TA_OK) {
-            ta_python_raise_status(host->state, added);
-            status = -1;
-        }
+        if (added != TA_OK) status = -1;
     }
     Py_DECREF(list);
     return status;
@@ -550,6 +675,8 @@ static int ta_python_host_add_charts(ta_python_host *host, PyObject *charts, con
 typedef struct ta_python_options {
     PyObject *charts, *config, *handlers, *log, *clock, *telemetry, *store, *resident, *migrated, *services, *migration_done,
         *transport, *on_done, *on_error, *on_handler_error;
+    PyObject *datamodels; /* support.datamodels_of's tuple: what the host registers, in order */
+    PyObject *modules;    /* support.modules_of's dict: the host's modules' functions by name */
     const ta_bytes *pack; /* NULL: Host(...); Host.restore: the snapshot's pack */
 } ta_python_options;
 
@@ -558,16 +685,17 @@ static PyObject *ta_python_host_build(PyTypeObject *type, const ta_python_option
 static PyObject *ta_python_host_parse(PyTypeObject *type, const ta_python_build *build) {
     static char *const names[] = {"charts", "system", "io_processors", "config", "clock", "log", "telemetry",
                                   "services", "transport", "on_done", "on_error", "on_handler_error", "migrated",
-                                  "migration_done", "store", "resident", NULL};
+                                  "migration_done", "store", "resident", "datamodels", "modules", NULL};
     PyObject *system = NULL, *processors = Py_None, *given = Py_None;
+    PyObject *datamodels = Py_None, *modules = Py_None;
     ta_python_options options = {NULL, NULL, NULL, Py_None, Py_None, Py_None, Py_None, Py_None, Py_None, Py_None,
-                                 Py_None, Py_None, Py_None, Py_None, Py_None, build->pack};
+                                 Py_None, Py_None, Py_None, Py_None, Py_None, NULL, NULL, build->pack};
     if (!PyArg_ParseTupleAndKeywords(build->arguments, build->keywords,
-                                     build->pack ? "O|$OOOOOOOOOOOOOOO:restore" : "O|$OOOOOOOOOOOOOOO:Host", names,
+                                     build->pack ? "O|$OOOOOOOOOOOOOOOOO:restore" : "O|$OOOOOOOOOOOOOOOOO:Host", names,
                                      &options.charts, &system, &processors, &given, &options.clock, &options.log,
                                      &options.telemetry, &options.services, &options.transport, &options.on_done,
                                      &options.on_error, &options.on_handler_error, &options.migrated,
-                                     &options.migration_done, &options.store, &options.resident))
+                                     &options.migration_done, &options.store, &options.resident, &datamodels, &modules))
         return NULL;
     if (!system) {
         PyErr_SetString(PyExc_TypeError, build->pack ? "restore() needs system=, the system id"
@@ -575,8 +703,14 @@ static PyObject *ta_python_host_parse(PyTypeObject *type, const ta_python_build 
         return NULL;
     }
     ta_python_module_state *state = ta_python_state_of_type(type);
-    PyObject *made = state ? PyObject_CallFunctionObjArgs(state->host_config, system, processors, given, NULL) : NULL;
-    if (!made) return NULL;
+    options.datamodels = state ? PyObject_CallFunctionObjArgs(state->datamodels_of, datamodels, NULL) : NULL;
+    options.modules = options.datamodels ? PyObject_CallFunctionObjArgs(state->modules_of, modules, NULL) : NULL;
+    PyObject *made = options.modules ? PyObject_CallFunctionObjArgs(state->host_config, system, processors, given, NULL) : NULL;
+    if (!made) {
+        Py_XDECREF(options.datamodels);
+        Py_XDECREF(options.modules);
+        return NULL;
+    }
     PyObject *host = NULL;
     if (PyTuple_Check(made) && PyTuple_Size(made) == 2) {
         options.config = PyTuple_GetItem(made, 0);
@@ -584,7 +718,41 @@ static PyObject *ta_python_host_parse(PyTypeObject *type, const ta_python_build 
         host = ta_python_host_build(type, &options);
     } else PyErr_SetString(PyExc_SystemError, "host_config gave no (config, handlers)");
     Py_DECREF(made);
+    Py_DECREF(options.datamodels);
+    Py_DECREF(options.modules);
     return host;
+}
+
+/* The datamodels of datamodels= (support.datamodels_of's tuple), made and
+ * registered in its order: ("ecmascript", max_ops, memory_limit,
+ * stack_limit, realm) and ("python",). 0, or -1 with an exception. */
+static int ta_python_host_datamodels(ta_python_host *host, PyObject *datamodels) {
+    for (Py_ssize_t i = 0; i < PyTuple_Size(datamodels) && i < TA_PYTHON_DATAMODELS; i++) {
+        PyObject *entry = PyTuple_GetItem(datamodels, i);
+        if (PyTuple_Size(entry) == 1) { /* "python" */
+            host->datamodels[TA_PYTHON_DATAMODEL_PYTHON] = (ta_datamodel_binding){ta_python_datamodel_vtable(), &host->python};
+            host->registered_kinds[host->registered_count] = TA_PYTHON_DATAMODEL_PYTHON;
+            host->registered[host->registered_count++] = host->datamodels[TA_PYTHON_DATAMODEL_PYTHON];
+            continue;
+        }
+        ta_datamodel_ecmascript_config ecmascript;
+        memset(&ecmascript, 0, sizeof ecmascript);
+        ecmascript.size = sizeof ecmascript;
+        ecmascript.max_ops = (uint32_t)PyLong_AsUnsignedLong(PyTuple_GetItem(entry, 1));
+        ecmascript.memory_limit = (size_t)PyLong_AsUnsignedLongLong(PyTuple_GetItem(entry, 2));
+        ecmascript.stack_limit = (size_t)PyLong_AsUnsignedLongLong(PyTuple_GetItem(entry, 3));
+        ecmascript.realm = (uint32_t)PyLong_AsUnsignedLong(PyTuple_GetItem(entry, 4));
+        if (PyErr_Occurred()) return -1;
+        host->ecmascript = ta_datamodel_ecmascript_new(&ecmascript);
+        if (!host->ecmascript) {
+            PyErr_NoMemory();
+            return -1;
+        }
+        host->datamodels[TA_PYTHON_DATAMODEL_ECMASCRIPT] = ta_datamodel_ecmascript_binding(host->ecmascript);
+        host->registered_kinds[host->registered_count] = TA_PYTHON_DATAMODEL_ECMASCRIPT;
+        host->registered[host->registered_count++] = host->datamodels[TA_PYTHON_DATAMODEL_ECMASCRIPT];
+    }
+    return 0;
 }
 
 /* Host(...) from its parsed options. */
@@ -613,7 +781,7 @@ static PyObject *ta_python_host_build(PyTypeObject *type, const ta_python_option
     if (!host) return NULL;
     host->state = state;
     host->thread = PyThread_get_thread_ident();
-    host->allocator = ta_python_allocator;
+    host->allocator = ta_python_counted_allocator(&host->counted);
     host->deadline = UINT64_MAX;
     host->log = Py_NewRef(log);
     host->telemetry = Py_NewRef(telemetry);
@@ -685,16 +853,8 @@ static PyObject *ta_python_host_build(PyTypeObject *type, const ta_python_option
     ta_table_init(&host->asks, &asks);
     if (!host->waiters || !host->ending_tasks || !host->done || !host->asked || !host->services || !host->invocations ||
         ta_python_datamodel_init(&host->python, host) < 0) goto fail;
-    ta_datamodel_ecmascript_config ecmascript;
-    memset(&ecmascript, 0, sizeof ecmascript);
-    ecmascript.size = sizeof ecmascript;
-    host->ecmascript = ta_datamodel_ecmascript_new(&ecmascript);
-    if (!host->ecmascript) {
-        PyErr_NoMemory();
-        goto fail;
-    }
-    host->datamodels[TA_PYTHON_DATAMODEL_PYTHON] = (ta_datamodel_binding){ta_python_datamodel_vtable(), &host->python};
-    host->datamodels[TA_PYTHON_DATAMODEL_ECMASCRIPT] = ta_datamodel_ecmascript_binding(host->ecmascript);
+    host->python.modules = Py_NewRef(options->modules);
+    if (ta_python_host_datamodels(host, options->datamodels) < 0) goto fail;
 
     ta_bytes cbor;
     ta_growable_arena_mark mark = ta_growable_arena_position(&host->arena);
@@ -704,8 +864,8 @@ static PyObject *ta_python_host_build(PyTypeObject *type, const ta_python_option
     Py_XDECREF(given);
     if (written < 0) goto fail;
     ta_buffer refusal = {ta_growable_arena_alloc(&host->arena, 8192, 8), 8192, 0};
-    ta_host_environment environment = {sizeof environment, TA_PYTHON_DATAMODELS, host->datamodels,
-                                       host->allocator, NULL, refusal.pointer ? &refusal : NULL, 0};
+    ta_host_environment environment = {sizeof environment, host->registered_count, host->registered,
+                                       ta_python_allocator, NULL, refusal.pointer ? &refusal : NULL, 0};
     /* a restore keeps the snapshot's identity: ta_host_restore ignores the nonce */
     if (!build->pack && ta_python_random(&environment.nonce) < 0) {
         ta_growable_arena_release(&host->arena, mark);
@@ -971,9 +1131,9 @@ static PyObject *ta_python_host_add_image(PyObject *self, PyObject *image) {
     PyObject *result = NULL;
     if (PyObject_GetBuffer(image, &view, PyBUF_SIMPLE) == 0) {
         uint32_t segment = 0; /* the host copies the bytes during the call */
-        ta_status status = ta_host_add_image(host->host, (ta_bytes){view.buf, (size_t)view.len}, &segment);
+        ta_status status = ta_python_add_image(host, (ta_bytes){view.buf, (size_t)view.len}, &segment);
         PyBuffer_Release(&view);
-        result = status == TA_OK ? PyLong_FromUnsignedLong(segment) : ta_python_host_status(host, status);
+        result = status == TA_OK ? PyLong_FromUnsignedLong(segment) : NULL;
     }
     ta_python_leave(&call);
     return result;
@@ -1667,6 +1827,25 @@ void ta_python_host_evict(ta_python_host *host) {
     }
 }
 
+/* A wake's refusal: the "python" datamodel's reason when it refused the
+ * blob (InvalidError naming the variable), else the bare status. */
+static void ta_python_wake_refused(ta_python_host *host, ta_status status) {
+    PyObject *refused = host->python.refused;
+    host->python.refused = NULL;
+    if (status != TA_ERROR_INVALID || !refused) {
+        Py_XDECREF(refused);
+        ta_python_raise_status(host->state, status);
+        return;
+    }
+    PyObject *arguments = Py_BuildValue("(N)", refused);
+    PyObject *keywords = arguments ? Py_BuildValue("{s:s}", "status", "TA_ERROR_INVALID") : NULL;
+    PyObject *error = keywords ? ta_python_error_new(host->state, arguments, keywords) : NULL;
+    if (error) PyErr_SetObject((PyObject *)Py_TYPE(error), error);
+    Py_XDECREF(error);
+    Py_XDECREF(arguments);
+    Py_XDECREF(keywords);
+}
+
 void ta_python_host_load(ta_python_host *host, uint64_t session) {
     if (!host->store || host->store == Py_None) return; /* the session stays hibernated: its events wait */
     PyObject *key = PyLong_FromUnsignedLongLong(session);
@@ -1676,7 +1855,7 @@ void ta_python_host_load(ta_python_host *host, uint64_t session) {
         ta_status status = ta_host_wake(host->host, session, (ta_bytes){view.buf, (size_t)view.len});
         PyBuffer_Release(&view);
         if (status != TA_OK) {
-            ta_python_raise_status(host->state, status);
+            ta_python_wake_refused(host, status);
             ta_python_host_keep_error(host);
         } else {
             ta_python_loop_schedule(host); /* its mailbox runs at the next turn */
@@ -1707,7 +1886,7 @@ static PyObject *ta_python_host_wake(PyObject *self, PyObject *arguments) {
         if (status == TA_OK) {
             ta_python_loop_schedule(host); /* its mailbox runs at the next turn */
             result = Py_NewRef(Py_None);
-        } else ta_python_raise_status(host->state, status);
+        } else ta_python_wake_refused(host, status);
         ta_python_leave(&call);
     }
     PyBuffer_Release(&view);
@@ -1849,7 +2028,8 @@ static PyObject *ta_python_host_encode(ta_python_host *host, PyObject *value) {
 }
 
 /* snapshot() -> bytes: ta_host_snapshot_pack of the whole host, with both
- * datamodels' state, the images, the system id and the host's time. A
+ * datamodels' state, the images, the system id and the host's time (its
+ * clocks advanced first, so it is the time of the call, as Node's). A
  * quiescent host only: not from a handler (a batch is open) nor while a
  * migration runs (TA_ERROR_STATE). The services running are not in
  * it: the restored host's first run announces each invocation again. */
@@ -1863,11 +2043,15 @@ static PyObject *ta_python_host_snapshot(PyObject *self, PyObject *unused) {
     ta_buffer quiet = {NULL, 0, 0};
     ta_status ready = ta_host_snapshot(host->host, &quiet);
     if (ready != TA_OK && ready != TA_ERROR_NO_MEMORY) ta_python_raise_status(host->state, ready);
-    PyObject *python = ready == TA_OK || ready == TA_ERROR_NO_MEMORY ? ta_python_datamodel_snapshot(&host->python) : NULL;
-    PyObject *ecmascript = python ? ta_python_ecmascript_state(host) : NULL;
-    PyObject *both = ecmascript ? Py_BuildValue("{s:O,s:O}", "python", python, "ecmascript", ecmascript) : NULL;
-    Py_XDECREF(python);
-    Py_XDECREF(ecmascript);
+    else ta_python_advance(host); /* the snapshot's time is now, not the last turn's */
+    /* the state of each datamodel the host registers, by its name, in their order */
+    PyObject *both = ready == TA_OK || ready == TA_ERROR_NO_MEMORY ? PyDict_New() : NULL;
+    for (uint32_t i = 0; both && i < host->registered_count; i++) {
+        int python = host->registered_kinds[i] == TA_PYTHON_DATAMODEL_PYTHON;
+        PyObject *one = python ? ta_python_datamodel_snapshot(&host->python) : ta_python_ecmascript_state(host);
+        if (!one || PyDict_SetItemString(both, python ? "python" : "ecmascript", one) < 0) Py_CLEAR(both);
+        Py_XDECREF(one);
+    }
     PyObject *encoded = both ? ta_python_host_encode(host, both) : NULL;
     Py_XDECREF(both);
     PyObject *result = NULL;
@@ -1997,6 +2181,17 @@ static PyObject *ta_python_host_ticks(PyObject *self, void *closure) {
     return PyLong_FromUnsignedLongLong(((ta_python_host *)self)->ticks_per_second);
 }
 
+/* now() -> float: the host's clock in seconds, as it reads now. */
+static PyObject *ta_python_host_now(PyObject *self, PyObject *unused) {
+    (void)unused;
+    ta_python_host *host = (ta_python_host *)self;
+    ta_python_call call;
+    if (ta_python_enter(host, &call) < 0) return NULL;
+    PyObject *result = PyFloat_FromDouble(ta_python_time(host));
+    ta_python_leave(&call);
+    return result;
+}
+
 /* The last idle run's next_deadline (ta_run), as seconds from now. */
 static PyObject *ta_python_host_next_deadline(PyObject *self, void *closure) {
     (void)closure;
@@ -2010,11 +2205,41 @@ static PyObject *ta_python_host_system(PyObject *self, void *closure) {
     return Py_NewRef(((ta_python_host *)self)->system_id);
 }
 
+/* quickjs's heap in bytes and its blocks (ta_datamodel_ecmascript_heap_bytes,
+ * _heap_blocks, O(1)); None once closed. */
+static PyObject *ta_python_host_quickjs_heap_bytes(PyObject *self, void *closure) {
+    (void)closure;
+    ta_python_host *host = (ta_python_host *)self;
+    if (!host->host || !host->ecmascript) Py_RETURN_NONE;
+    return PyLong_FromSize_t(ta_datamodel_ecmascript_heap_bytes(host->ecmascript));
+}
+
+static PyObject *ta_python_host_quickjs_heap_blocks(PyObject *self, void *closure) {
+    (void)closure;
+    ta_python_host *host = (ta_python_host *)self;
+    if (!host->host || !host->ecmascript) Py_RETURN_NONE;
+    return PyLong_FromSize_t(ta_datamodel_ecmascript_heap_blocks(host->ecmascript));
+}
+
+PyObject *ta_python_binding_memory(PyObject *module, PyObject *object) {
+    ta_python_module_state *state = ta_python_codec_state(module);
+    if (!state) return NULL;
+    if (!PyObject_TypeCheck(object, (PyTypeObject *)state->host_type)) {
+        PyErr_SetString(PyExc_TypeError, "_binding_memory takes a Host");
+        return NULL;
+    }
+    const ta_python_counted *counted = &((ta_python_host *)object)->counted;
+    return Py_BuildValue("{sKsKsK}", "bytes", (unsigned long long)counted->bytes, "peak",
+                         (unsigned long long)counted->peak, "blocks", (unsigned long long)counted->blocks);
+}
+
 static PyGetSetDef ta_python_host_properties[] = {
     {"system", ta_python_host_system, NULL, ta_python_doc_host_system, NULL},
     {"closed", ta_python_host_closed, NULL, ta_python_doc_host_closed, NULL},
     {"ticks_per_second", ta_python_host_ticks, NULL, ta_python_doc_host_ticks, NULL},
     {"next_deadline", ta_python_host_next_deadline, NULL, ta_python_doc_host_next_deadline, NULL},
+    {"quickjs_heap_bytes", ta_python_host_quickjs_heap_bytes, NULL, ta_python_doc_host_quickjs_heap_bytes, NULL},
+    {"quickjs_heap_blocks", ta_python_host_quickjs_heap_blocks, NULL, ta_python_doc_host_quickjs_heap_blocks, NULL},
     {NULL, NULL, NULL, NULL, NULL}
 };
 
@@ -2066,6 +2291,7 @@ static PyMethodDef ta_python_host_methods[] = {
      ta_python_doc_host_restore},
     {"migrate", (PyCFunction)(void (*)(void))ta_python_host_migrate, METH_VARARGS | METH_KEYWORDS,
      ta_python_doc_host_migrate},
+    {"now", ta_python_host_now, METH_NOARGS, ta_python_doc_host_now},
     {"run_until_idle", ta_python_host_run_until_idle, METH_NOARGS,
      ta_python_doc_host_run_until_idle},
     {"idle", ta_python_host_idle, METH_NOARGS, ta_python_doc_host_idle},

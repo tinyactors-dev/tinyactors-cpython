@@ -102,11 +102,6 @@ static ta_status ta_python_refusal(ta_python_resolving *resolving, const ta_reso
     return TA_ERROR_INVALID;
 }
 
-static int ta_python_ends_with(ta_string_view text, const char *suffix) {
-    size_t length = strlen(suffix);
-    return text.length >= length && !memcmp(text.pointer + text.length - length, suffix, length);
-}
-
 static ta_status ta_python_resolve(void *context, const ta_resolve_request *request, ta_resolve_result *out) {
     ta_python_resolving *resolving = context;
     PyObject *base = ta_python_view_text(request->base), *source = ta_python_view_text(request->source);
@@ -116,9 +111,6 @@ static ta_status ta_python_resolve(void *context, const ta_resolve_request *requ
         Py_CLEAR(text);
         PyErr_SetString(PyExc_TypeError, "resolver(base, source) returns a str");
     }
-    /* a .py file gets the "python" datamodel's check as it is read */
-    if (text && ta_python_ends_with(request->source, ".py") && ta_python_check_file(resolving->state, source, text) < 0)
-        Py_CLEAR(text);
     if (!text || PyList_Append(resolving->kept, text) < 0) status = ta_python_refusal(resolving, request, out);
     else if (ta_python_text(text, &out->source.text) < 0) status = ta_python_refusal(resolving, request, out);
     else out->source.name = request->source;
