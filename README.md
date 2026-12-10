@@ -998,8 +998,9 @@ Run it for your interpreter, datamodel, chart and data:
 python examples/memory/main.py --counts 1000000 --datamodel python
 ```
 
-One run of it (2026-11-25; Intel Xeon @ 2.10GHz, 4 CPUs, 16 GiB, Linux;
-CPython 3.13.18 with the GIL; a counter chart with one `<data>`,
+One run of it (2026-12-04; ta-bench on exe.dev: AMD EPYC 9554P, 2 CPUs,
+8 GiB, Linux 6.12.115; CPython 3.13.18 with the GIL; the code of
+`tinyactors` 0.5.0 and core 0.6.0; a counter chart with one `<data>`,
 messages of `{"text": "hello"}`, tracing on). The hibernated row keeps
 at most 1000 actors resident and the rest in a store. At a million,
 what the parts account for (the core's reservation, what the host
@@ -1010,24 +1011,24 @@ quickjs's heap) and what the process holds more for each thing:
 |---|---|---|---|---|---|---|
 | `"python"` | accounted | 196 B | 196 B | 82 B | 106 B | 151 B |
 | `"python"` | process | 408 B | 714 B | 85 B | 325 B | 370 B |
-| quickjs | accounted | 796 B | failed | 82 B | 284 B | 329 B |
-| quickjs | process | 1023 B | failed | 85 B | 305 B | 354 B |
+| `"ecmascript"` | accounted | 796 B | failed | 82 B | 284 B | 329 B |
+| `"ecmascript"` | process | 1087 B | failed | 85 B | 305 B | 354 B |
 
 On the `"python"` datamodel an actor's variables and a message's data
 are Python objects, which only the process column sees. The `"python"`
 datamodel's process column, by population:
 
-| | 10,000 | 100,000 | 1,000,000 | 2,000,000 | 4,000,000 |
-|---|---|---|---|---|---|
-| per actor, started | 315 B | 349 B | 408 B | 408 B | 408 B |
-| per actor, after an event | 621 B | 655 B | 714 B | 714 B | 714 B |
-| per actor, hibernated | 100 B | 82 B | 85 B | 83 B | 83 B |
-| per message waiting | 338 B | 358 B | 325 B | 325 B | 325 B |
-| per delayed send pending | 402 B | 405 B | 370 B | 370 B | 370 B |
+| | 10,000 | 100,000 | 1,000,000 | 2,000,000 |
+|---|---|---|---|---|
+| per actor, started | 313 B | 349 B | 408 B | 408 B |
+| per actor, after an event | 620 B | 655 B | 714 B | 714 B |
+| per actor, hibernated | 98 B | 82 B | 85 B | 83 B |
+| per message waiting | 338 B | 358 B | 325 B | 325 B |
+| per delayed send pending | 421 B | 407 B | 370 B | 370 B |
 
 Each row's data, at every population and on both datamodels, with every
 part, is in
-[the run's CSV](https://github.com/tinyactors-dev/tinyactors/blob/main/tinyactors-cpython/examples/memory/results/2026-11-25.csv), for a chart of your own.
+[the run's CSV](https://github.com/tinyactors-dev/tinyactors/blob/main/tinyactors-cpython/examples/memory/results/2026-12-04.csv), for a chart of your own.
 
 - **A started actor** holds its variables in Python's heap (on the
   `"python"` datamodel) or in quickjs's, and its records in the core:
@@ -1036,17 +1037,23 @@ part, is in
 - **After an event** an actor keeps that event as `_event` until the
   next one: on the `"python"` datamodel one more object with its data.
 - **A hibernated actor** uses 81 B of core records (the reservation is
-  81 B to 83 B), and its blob is in your store (145 B on the `"python"` datamodel, 147 B on
-  quickjs, for this chart).
+  81 B to 83 B), and its blob is in your store (154 B on the `"python"` datamodel, 184 B on
+  `"ecmascript"`, for this chart).
 - **A message** costs 106 B in the core (57 B with tracing off) and its
   data. **A delayed send** holds its message until it falls due: 151 B
   in the core (102 B with tracing off).
 - **quickjs** keeps every actor's variables in its own heap, limited to
-  1 GiB for the host's engine, which the Python binding does not let you
-  change. It holds about a million started actors of this chart, 600 B
-  each: at a million, the events after them did not fit, and at two
-  million the actors did not (the rows marked failed). Keep a larger quickjs population hibernated, or use
-  the `"python"` datamodel. `host.quickjs_heap_bytes` reads the heap
+  1 GiB for the host's engine unless `datamodels={"ecmascript":
+  {"memory_limit": ...}}` sets another (the run above kept the default).
+  It holds about a million started actors of this chart, 600 B each: at
+  a million, the events after them did not fit, and at two million the
+  actors did not (the cells marked failed). A second run the same day
+  on the same machine, with `memory_limit` at 6 GiB, fit: an actor
+  after an event accounts for 1372 B (1176 B of them quickjs's), and the
+  process holds 1687 B more for it at a million and at two million.
+  Keep a larger quickjs population hibernated, raise `memory_limit`
+  (about 1.2 KB an actor of this chart after an event), or use the
+  `"python"` datamodel. `host.quickjs_heap_bytes` reads the heap
   now, and `host.quickjs_heap_blocks` the blocks it is in, each with the
   C library's header of 16 B beside it.
 

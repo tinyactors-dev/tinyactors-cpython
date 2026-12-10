@@ -40,6 +40,10 @@ jobs:
             *) echo "::error::RELEASE_NOTES.md's title names no version: $title"; exit 1 ;;
           esac
           tag="v$version"
+          # A development build (a version with a prerelease part, such as
+          # 0.2.0-dev.20261205.12.gabc1234) is a GitHub prerelease.
+          prerelease=
+          case "$version" in *-*) prerelease=--prerelease ;; esac
           branch="release-assets/$tag"
           if ! git fetch --quiet --no-tags origin "refs/heads/$branch"; then
             echo "There is no branch $branch: $tag's release is made where tags can be pushed."
@@ -56,6 +60,6 @@ jobs:
               echo "$have" | grep -qx "$(basename "$file")" || gh release upload "$tag" "$file"
             done
           else
-            gh release create "$tag" --target "$GITHUB_SHA" --title "$title" --notes-file RELEASE_NOTES.md dist/*
+            gh release create "$tag" $prerelease --target "$GITHUB_SHA" --title "$title" --notes-file RELEASE_NOTES.md dist/*
           fi
           git push origin --delete "$branch"

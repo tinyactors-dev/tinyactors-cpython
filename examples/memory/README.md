@@ -13,8 +13,9 @@ python main.py --datamodel ecmascript
 python main.py --chart my-chart.scxml --data '{"text": "a longer message"}'
 ```
 
-One run of it at a million of each (2026-11-25; Intel Xeon @ 2.10GHz,
-4 CPUs, 16 GiB, Linux; CPython 3.13.18 with the GIL), on both datamodels:
+One run of it at a million of each (2026-12-04; ta-bench on exe.dev: AMD
+EPYC 9554P, 2 CPUs, 8 GiB, Linux 6.12.115; CPython 3.13.18 with the GIL;
+the code of `tinyactors` 0.5.0 and core 0.6.0), on both datamodels:
 
 ```
 python 3.13.18, datamodel python, tracing on, 1000000 of each
@@ -22,7 +23,7 @@ python 3.13.18, datamodel python, tracing on, 1000000 of each
                               core reserved  core used  host other  quickjs  accounted  process  blob
 per actor, started                    196 B      179 B         0 B               196 B    408 B
 per actor, after an event             196 B      179 B         0 B               196 B    714 B
-per actor, hibernated                  82 B       81 B         0 B                82 B     85 B 145 B
+per actor, hibernated                  82 B       81 B         0 B                82 B     85 B 154 B
 per message waiting                   106 B      106 B         0 B               106 B    325 B
 per delayed send pending              151 B      151 B         0 B               151 B    370 B
 
@@ -33,9 +34,9 @@ core's records: actor 81 B, event 106 B, timer 45 B
 python 3.13.18, datamodel ecmascript, tracing on, 1000000 of each
 
                               core reserved  core used  host other  quickjs  accounted  process  blob
-per actor, started                    196 B      179 B         0 B    600 B      796 B   1023 B
+per actor, started                    196 B      179 B         0 B    600 B      796 B   1087 B
 per actor, after an event     failed: InvalidError: TA_ERROR_INVALID
-per actor, hibernated                  82 B       81 B         0 B      0 B       82 B     85 B 147 B
+per actor, hibernated                  82 B       81 B         0 B      0 B       82 B     85 B 184 B
 per message waiting                   106 B      106 B         0 B    178 B      284 B    305 B
 per delayed send pending              151 B      151 B         0 B    178 B      329 B    354 B
 
@@ -44,26 +45,41 @@ core's records: actor 81 B, event 106 B, timer 45 B
 
 The process column by population, from the same run (bytes per thing):
 
-| datamodel, row | 10,000 | 100,000 | 1,000,000 | 2,000,000 | 4,000,000 |
-|---|---|---|---|---|---|
-| python, actor, started | 315 B | 349 B | 408 B | 408 B | 408 B |
-| python, actor, after an event | 621 B | 655 B | 714 B | 714 B | 714 B |
-| python, actor, hibernated | 100 B | 82 B | 85 B | 83 B | 83 B |
-| python, message waiting | 338 B | 358 B | 325 B | 325 B | 325 B |
-| python, delayed send pending | 402 B | 405 B | 370 B | 370 B | 370 B |
-| ecmascript, actor, started | 867 B | 919 B | 1023 B | failed | failed |
-| ecmascript, actor, after an event | 1474 B | 1521 B | failed | failed | failed |
-| ecmascript, actor, hibernated | 176 B | 90 B | 85 B | 84 B | 83 B |
-| ecmascript, message waiting | 256 B | 303 B | 305 B | 305 B | 305 B |
-| ecmascript, delayed send pending | 303 B | 350 B | 354 B | 354 B | 354 B |
+| datamodel, row | 10,000 | 100,000 | 1,000,000 | 2,000,000 |
+|---|---|---|---|---|
+| python, actor, started | 313 B | 349 B | 408 B | 408 B |
+| python, actor, after an event | 620 B | 655 B | 714 B | 714 B |
+| python, actor, hibernated | 98 B | 82 B | 85 B | 83 B |
+| python, message waiting | 338 B | 358 B | 325 B | 325 B |
+| python, delayed send pending | 421 B | 407 B | 370 B | 370 B |
+| ecmascript, actor, started | 928 B | 982 B | 1087 B | failed |
+| ecmascript, actor, after an event | 1534 B | 1584 B | failed | failed |
+| ecmascript, actor, hibernated | 185 B | 91 B | 85 B | 84 B |
+| ecmascript, message waiting | 252 B | 303 B | 305 B | 305 B |
+| ecmascript, delayed send pending | 298 B | 349 B | 354 B | 354 B |
 
 The rows marked failed are quickjs's heap, limited to 1 GiB: a million
 started actors use 600 MB of it, and the events after them did not fit
 (`InvalidError: TA_ERROR_INVALID`, as the program printed it). At two
-and four million the spawns did not fit: the program printed `failed:
-exit 1`, the job's `MemoryError` at `host.spawn`, which has no message
-for it to quote. The other columns are the same at every count from
+million the spawns did not fit (`MemoryError`). 4,000,000 was not run: it
+does not fit in the machine's 8 GiB. The other columns are the same at every count from
 100,000 up, within a byte.
+
+A second run the same day on the same machine raised quickjs's heap to
+6 GiB (`--quickjs-memory-limit 6442450944`) for the `ecmascript` rows at
+a million and two million, and every row fit. The process column of that
+run:
+
+| row | 1,000,000 | 2,000,000 |
+|---|---|---|
+| actor, started | 1087 B | 1087 B |
+| actor, after an event | 1687 B | 1687 B |
+| actor, hibernated | 85 B | 84 B |
+| message waiting | 305 B | 305 B |
+| delayed send pending | 354 B | 354 B |
+
+Its other columns are the first run's, and an actor after an event
+accounts for 1372 B: core 196 B and quickjs 1176 B.
 
 ## What the columns mean
 
@@ -120,8 +136,9 @@ column: the package has no API for them. Its tests count them.
   It holds its message until then.
 
 A row that fails prints what stopped it. quickjs's heap is limited to
-1 GiB, which the Python binding does not let you change: it holds about
-a million started actors of the program's chart.
+1 GiB unless a host's `datamodels` sets another `memory_limit`, and this
+program keeps it unless `--quickjs-memory-limit` sets another: it holds
+about a million started actors of the program's chart.
 
 ## Options
 
@@ -133,6 +150,7 @@ a million started actors of the program's chart.
 | `--chart file.scxml` | a counter | the chart of the actors it measures; its `datamodel` decides |
 | `--data JSON` | `{"text": "hello"}` | the data of each message and delayed send |
 | `--csv file.csv` | none | appends every row to the file, for a chart |
+| `--quickjs-memory-limit BYTES` | 1 GiB | quickjs's heap limit (`datamodels`' `ecmascript` `memory_limit`) |
 
 ## How it measures
 
@@ -161,17 +179,26 @@ The process column varies between runs; the others do not.
 
 ## The data
 
-[`results/2026-11-25.csv`](results/2026-11-25.csv) holds the run the
-tables above come from: both datamodels at 10,000, 100,000, 1,000,000,
-2,000,000 and 4,000,000 of each thing, on one machine with nothing else
-running (2026-11-25; Intel Xeon @ 2.10GHz, 4 CPUs, 16 GiB, Linux;
-CPython 3.13.18). It came from:
+[`results/2026-12-04.csv`](results/2026-12-04.csv) holds the run the
+tables above come from: both datamodels at 10,000, 100,000, 1,000,000
+and 2,000,000 of each thing, on one machine with nothing else running
+(2026-12-04; ta-bench on exe.dev: AMD EPYC 9554P, 2 CPUs, 8 GiB, Linux
+6.12.115; CPython 3.13.18; the code of `tinyactors` 0.5.0 and core
+0.6.0). It came from:
 
 ```sh
 for datamodel in python ecmascript; do
-  python main.py --counts 10000,100000,1000000,2000000,4000000 \
-    --datamodel $datamodel --csv results/2026-11-25.csv
+  python main.py --counts 10000,100000,1000000,2000000 \
+    --datamodel $datamodel --csv results/2026-12-04.csv
 done
+```
+
+[`results/2026-12-04-quickjs-6gib.csv`](results/2026-12-04-quickjs-6gib.csv)
+holds the second run, with quickjs's heap at 6 GiB, on the same machine:
+
+```sh
+python main.py --counts 1000000,2000000 --datamodel ecmascript \
+  --quickjs-memory-limit 6442450944 --csv results/2026-12-04-quickjs-6gib.csv
 ```
 
 Each line is one row at one count: `runtime`, `datamodel`, `tracing`,
@@ -180,6 +207,9 @@ Each line is one row at one count: `runtime`, `datamodel`, `tracing`,
 that failed), `machine` and `date`. Plot `process` against `count` for
 each `row`.
 
+[`results/2026-11-25.csv`](results/2026-11-25.csv) is an earlier run, on
+another machine (Intel Xeon @ 2.10GHz, 4 CPUs, 16 GiB), with counts up
+to 4,000,000.
 [`results/2026-11-20.csv`](results/2026-11-20.csv) is an earlier run of
 the program before it accounted each part: its columns are `memory`,
 `heap` (`tracemalloc`), `core_reserves` and `blob`.

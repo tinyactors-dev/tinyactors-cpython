@@ -150,6 +150,11 @@ def units(tracing=True):
 BOTH = {"python": {}, "ecmascript": {}}
 
 
+def registered(limit):
+    """Both datamodels; quickjs's heap limit raised to `limit` bytes when given (1 GiB unless a host sets more)."""
+    return {"python": {}, "ecmascript": {"memory_limit": limit}} if limit else BOTH
+
+
 class CountingStore:
     """A store that keeps only what it was given: the blobs' count and bytes."""
 
@@ -168,7 +173,7 @@ class CountingStore:
         pass
 
 
-def measure(what, count, datamodel, tracing, chart, data, unit):
+def measure(what, count, datamodel, tracing, chart, data, unit, quickjs_memory_limit=None):
     image, name = compiled(chart or CHART.format(datamodel=datamodel))
     reserved = region_of(image, sizes(what, count, count, tracing)) - region_of(image, sizes(what, count, 0, tracing))
 
@@ -184,7 +189,8 @@ def measure(what, count, datamodel, tracing, chart, data, unit):
     gc.collect()
     own = resident()                              # before the host: its region counts
     hibernating = {"store": store, "resident": RESIDENT} if what == "hibernated" else {}
-    host = tinyactors.Host(image, system="memory", clock=tinyactors.SimulatedClock(), datamodels=BOTH,
+    host = tinyactors.Host(image, system="memory", clock=tinyactors.SimulatedClock(),
+                           datamodels=registered(quickjs_memory_limit),
                            config={"system": sizes(what, count, count, tracing)}, **hibernating)
     quickjs = datamodel == "ecmascript"
 
@@ -254,7 +260,7 @@ def measure(what, count, datamodel, tracing, chart, data, unit):
     return result
 
 
-def run(count=100_000, datamodel="python", tracing=True, chart=None, data=None):
+def run(count=100_000, datamodel="python", tracing=True, chart=None, data=None, quickjs_memory_limit=None):
     """Every row at `count`, each measured in a process of its own, and the record sizes core used
     is counted with."""
     data = {"text": "hello"} if data is None else data
@@ -262,7 +268,8 @@ def run(count=100_000, datamodel="python", tracing=True, chart=None, data=None):
     results = {"units": unit}
     for what in ["actor", "hibernated", "message", "delayed send"]:
         job = json.dumps({"what": what, "count": count, "datamodel": datamodel, "tracing": tracing,
-                          "chart": chart if what in ("actor", "hibernated") else None, "data": data, "unit": unit})
+                          "chart": chart if what in ("actor", "hibernated") else None, "data": data, "unit": unit,
+                          "quickjs_memory_limit": quickjs_memory_limit})
         child = subprocess.run([sys.executable, __file__, "--job", job], capture_output=True, text=True,
                                env=os.environ)
         if child.returncode == 0:
@@ -333,6 +340,7 @@ def main():
     parser.add_argument("--chart")
     parser.add_argument("--data")
     parser.add_argument("--csv")
+    parser.add_argument("--quickjs-memory-limit", type=int)
     arguments = parser.parse_args()
     if arguments.job:
         print(json.dumps(measure(**json.loads(arguments.job))))
@@ -346,7 +354,7 @@ def main():
             out.write(CSV_HEADER)
     print(machine())
     for count in (int(c) for c in arguments.counts.split(",")):
-        results = run(count, datamodel, tracing, chart, data)
+        results = run(count, datamodel, tracing, chart, data, arguments.quickjs_memory_limit)
         print()
         for line in report(results, count, datamodel, tracing):
             print(line)
