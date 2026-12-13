@@ -11,7 +11,7 @@ the design of [AGENTS.md](AGENTS.md), with the changes below ("Decided in
 "The loop", "Lifetimes and thin views", "The binding's memory", "The
 "python" datamodel"); there is no design document to write first. The
 step starts when the root roadmap marks steps 8.2 (core implements
-[ADR 0012](../docs/adr/0012-lifetimes-follow-the-loop.md): `ta_table`,
+[ADR 0012](https://github.com/tinyactors-dev/tinyactors/blob/60decec3d392b2740c1e41dd9428c481cee3b079/docs/adr/0012-lifetimes-follow-the-loop.md): `ta_table`,
 `ta_status_name`, `ta_growable_arena`, one batch at a time, the
 resolver's errors and scratch arena; and `detach_event` checked) and 8.3 (the full loop end to end in
 C) done. The plan of both bindings is the root roadmap's step 8, which
@@ -20,7 +20,7 @@ decides.
 ## Step 8.6: the application API
 
 The API applications use, decided 2026-11-19: the root
-[ROADMAP.md](../ROADMAP.md), step 8, "8.6", holds the decisions and
+[ROADMAP.md](https://github.com/tinyactors-dev/tinyactors/blob/60decec3d392b2740c1e41dd9428c481cee3b079/ROADMAP.md), step 8, "8.6", holds the decisions and
 the items, with their status. Read it there; this binding's items
 are the ones marked "both" and its own.
 

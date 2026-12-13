@@ -1290,8 +1290,8 @@ static PyMethodDef ta_python_ask_done_def = {"done", ta_python_ask_done, METH_O,
  * the transport, where the reply settles the future with (event, data). */
 static PyObject *ta_python_host_ask(PyObject *self, PyObject *arguments) {
     ta_python_host *host = (ta_python_host *)self;
-    PyObject *session, *event, *data = Py_None;
-    if (!PyArg_ParseTuple(arguments, "OU|O:ask", &session, &event, &data)) return NULL;
+    PyObject *session, *event, *data = Py_None, *traceparent = Py_None;
+    if (!PyArg_ParseTuple(arguments, "OU|OO:ask", &session, &event, &data, &traceparent)) return NULL;
     if (host->loop == Py_None) {
         PyErr_SetString(PyExc_TypeError, "ask() returns an awaitable, which needs the asyncio driver (async with Host(...))");
         return NULL;
@@ -1307,7 +1307,7 @@ static PyObject *ta_python_host_ask(PyObject *self, PyObject *arguments) {
         PyObject *origin = PyUnicode_FromFormat(TA_PYTHON_ASK_PREFIX "%llu", (unsigned long long)handle);
         PyObject *send = origin ? PyObject_GetAttrString(self, "send") : NULL;
         PyObject *positional = send ? PyTuple_Pack(3, session, event, data) : NULL;
-        PyObject *keywords = positional ? Py_BuildValue("{s:O}", "origin", origin) : NULL;
+        PyObject *keywords = positional ? Py_BuildValue("{s:O,s:O}", "origin", origin, "traceparent", traceparent) : NULL;
         PyObject *sent = keywords ? PyObject_Call(send, positional, keywords) : NULL;
         PyObject *key = sent ? Py_BuildValue("(OK)", self, (unsigned long long)handle) : NULL;
         PyObject *done = key ? PyCFunction_New(&ta_python_ask_done_def, key) : NULL;

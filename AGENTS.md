@@ -8,12 +8,12 @@ holds the binding's rules, true at every step. The repository root's
 `AGENTS.md` applies too.
 
 Read first, in this order:
-[`tinyactors-core/docs/embedding.md`](../tinyactors-core/docs/embedding.md)
+[`tinyactors-core/docs/embedding.md`](https://github.com/tinyactors-dev/tinyactors/blob/60decec3d392b2740c1e41dd9428c481cee3b079/tinyactors-core/docs/embedding.md)
 (how to use the core: the loop, lifetimes, memory, a complete loop in C),
-[`tinyactors-core/docs/bindings.md`](../tinyactors-core/docs/bindings.md)
+[`tinyactors-core/docs/bindings.md`](https://github.com/tinyactors-dev/tinyactors/blob/60decec3d392b2740c1e41dd9428c481cee3b079/tinyactors-core/docs/bindings.md)
 (the guide for a binding),
-[`tinyactors-core/docs/boundary.md`](../tinyactors-core/docs/boundary.md)
-(the contract of every host call), [ADR 0012](../docs/adr/0012-lifetimes-follow-the-loop.md),
+[`tinyactors-core/docs/boundary.md`](https://github.com/tinyactors-dev/tinyactors/blob/60decec3d392b2740c1e41dd9428c481cee3b079/tinyactors-core/docs/boundary.md)
+(the contract of every host call), [ADR 0012](https://github.com/tinyactors-dev/tinyactors/blob/60decec3d392b2740c1e41dd9428c481cee3b079/docs/adr/0012-lifetimes-follow-the-loop.md),
 and the public headers. Build from those, not from the removed binding or
 the proposals' sketches.
 

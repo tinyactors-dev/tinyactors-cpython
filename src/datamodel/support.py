@@ -295,16 +295,17 @@ class Actor:
         method actor_get): its chart, its state, its mailbox and timers."""
         return self.host.actor_get(session=self.id)
 
-    def ask(self, event, data=None):
+    def ask(self, event, data=None, *, traceparent=None):
         """Send the actor `event` with `data` and return an awaitable of its
         reply, an (event, data) pair: the chart answers with <send
         targetexpr="_event.origin" event="..."/>. The event's origin is an
         address of the host's own (system tinyactors-ask), so the reply
         comes back here and never reaches your transport. There is no
         timeout of its own: use asyncio.wait_for, whose cancel drops the
-        ask; asks pending when the host closes never complete. Needs the
-        asyncio driver (TypeError under `with`)."""
-        return self.host._ask(self.id, event, data)
+        ask; asks pending when the host closes never complete. `traceparent`
+        continues a W3C trace, as send's does (an HTTP request's header).
+        Needs the asyncio driver (TypeError under `with`)."""
+        return self.host._ask(self.id, event, data, traceparent)
 
     @property
     def done(self):

@@ -86,6 +86,7 @@ unless build_only
   Release.check_tree!(scope: ['tinyactors-cpython', 'tinyactors-core', 'mise']) # the wheel holds core's code
   tag = Release.check_version!(PREFIX, version) unless dev
   Release.check_changelog!(prefix: PREFIX, version: version) unless dev
+  Release.check_snapshot!('tinyactors-cpython')
   fail!("PyPI has tinyactors #{version} already (a publish that stopped half way: --resume)") if Release.pypi_published?('tinyactors', version)
   fail!('PYPI_TOKEN is not set, in fnox or the environment (ADR 0001, decision 24)') if publish && !Release.pypi_token?
   Release.run('mise', 'run', 'test', chdir: CPython::ROOT) if tests

@@ -67,7 +67,7 @@ here.
 ## The tools
 
 The tools, what they do and what an agent can and cannot do with them are
-the Node package's: [`tinyactors-napi/mcp/README.md`](../../tinyactors-napi/mcp/README.md).
+the Node package's: [`tinyactors-napi/mcp/README.md`](https://github.com/tinyactors-dev/tinyactors/blob/60decec3d392b2740c1e41dd9428c481cee3b079/tinyactors-napi/mcp/README.md).
 The destructive ones are off unless the server allows them
 (`allow_deploy`, `allow_terminate`).
 

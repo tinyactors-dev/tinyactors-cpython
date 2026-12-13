@@ -244,6 +244,35 @@ class ApplicationTraces(unittest.TestCase):
         self.assertGreaterEqual(handling["end"], handled_at)
         self.assertLess(order["end"] - order["start"], 10_000_000)  # microseconds, not the handler's 20 ms
 
+    def test_an_ask_with_a_traceparent_joins_that_trace_and_one_without_starts_its_own(self):
+        caller_trace, caller_span = "0af7651916cd43dd8448eb211c80319c", "b7ad6b7169203331"
+        got = []
+
+        async def run():
+            with tinyactors.compile_charts([("asked.scxml", fixture("test_host/asked.python.scxml"))]) as compiled:
+                image = compiled.image
+            async with tinyactors.Host(image, system="t", config={"telemetry": {}}, datamodels=BOTH,
+                                       telemetry=lambda signal, data: got.append((signal, data))) as host:
+                actor = host.spawn("asked")
+                joined = await actor.ask("question", 1, traceparent="00-%s-%s-01" % (caller_trace, caller_span))
+                await actor.ask("question", 2)
+                return joined
+
+        self.assertEqual(asyncio.run(run()), ("answer", {"echo": 1}))
+        decoder = tinyactors.Host([], system="d", datamodels=BOTH)
+        spans = []
+        for signal, data in got:
+            if signal == "traces":
+                decoder.trace_spans_decode(lambda result: spans.extend(result["spans"]), traces=data)
+        decoder.run_until_idle()
+        decoder.close()
+        steps = [span for span in spans
+                 if span["name"] == "scxml.macrostep question"]
+        self.assertEqual(len(steps), 2, [span["name"] for span in spans])
+        self.assertEqual((steps[0]["trace"], steps[0]["parent"]), (caller_trace, caller_span))  # under the caller's span
+        self.assertNotEqual(steps[1]["trace"], caller_trace)  # a trace of its own
+        self.assertIsNone(steps[1]["parent"])
+
 
 class Stopping(unittest.TestCase):
     """The last take at close, when its handler calls the host again."""

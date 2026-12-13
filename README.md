@@ -1,5 +1,8 @@
 # tinyactors for Python
 
+> [!NOTE]
+> This repository is a read-only release mirror of [`tinyactors-cpython/`](https://github.com/tinyactors-dev/tinyactors/tree/60decec3d392b2740c1e41dd9428c481cee3b079/tinyactors-cpython) in [tinyactors-dev/tinyactors](https://github.com/tinyactors-dev/tinyactors), published automatically from `tinyactors-cpython/v0.5.2` (commit [`60decec`](https://github.com/tinyactors-dev/tinyactors/commit/60decec3d392b2740c1e41dd9428c481cee3b079)). Development, issues and pull requests happen in [tinyactors-dev/tinyactors](https://github.com/tinyactors-dev/tinyactors).
+
 Some programs keep track of many things that each move through steps of
 their own: orders that are placed, paid and shipped, devices that connect
 and drop, sign-ups that wait days for a confirmation. Written as plain
@@ -22,7 +25,7 @@ This package binds the C library: each function and method corresponds
 to calls of the library ([docs/api-map.md](docs/api-map.md) lists them).
 A few items are built on those calls for applications: `Actor`, the
 stores, `compile_dir`, `ask` and `Spawner`.
-[GLOSSARY.md](../GLOSSARY.md) defines the terms these pages use.
+[GLOSSARY.md](https://github.com/tinyactors-dev/tinyactors/blob/60decec3d392b2740c1e41dd9428c481cee3b079/GLOSSARY.md) defines the terms these pages use.
 
 This page has three parts. The first is the API an application uses:
 `Host`, `Actor`, I/O processors, services, the store, and what to do
@@ -253,7 +256,7 @@ there, a method given no handler raises `TypeError`. There is no
 synchronous answer: a host answers questions in the same cycle as
 everything else.
 
-The core's [requests.md](../tinyactors-core/docs/requests.md) describes
+The core's [requests.md](https://github.com/tinyactors-dev/tinyactors/blob/60decec3d392b2740c1e41dd9428c481cee3b079/tinyactors-core/docs/requests.md) describes
 each method's params and result. Its `actor.send` has no typed method,
 because `host.send` does the same.
 
@@ -291,7 +294,7 @@ close, but without the last telemetry, so close it.
 **`Actor`**, a small immutable value: `id` (its session), `address`
 (`tinyactors://<system>/#_scxml_<id>`), `host`, and the calls that talk to
 it: `send(event, data=None, *, sendid=None, traceparent=None)`,
-`terminate()`, and under asyncio `await ask(event, data=None)` (below), `await state()`, `context()`, `get()`
+`terminate()`, and under asyncio `await ask(event, data=None, *, traceparent=None)` (below), `await state()`, `context()`, `get()`
 (the typed methods) and `await done`, its donedata when it reaches a
 top-level final state. Two `Actor` values of one session are equal and
 hash alike; the host keeps no table of them, so one is made wherever the
@@ -307,7 +310,9 @@ answers with `<send targetexpr="_event.origin" event="...">`, and the
 reply comes back as an `(event, data)` pair, never reaching your
 transport. It has no timeout of its own: `await asyncio.wait_for(
 actor.ask("price"), 5)` cancels the ask, and an ask pending when the
-host closes never completes.
+host closes never completes. `traceparent` continues a W3C trace, as
+`send`'s does: a gateway passes its HTTP request's header on, and the
+actor's step joins the caller's trace.
 
 ```xml
 <transition event="price">
@@ -1065,7 +1070,7 @@ The first configs of this package's benchmarks reserved four to sixteen
 times what they used. Sized for the work, the 100,000 resident actors of
 the snapshot benchmark went from 362 MB of region to 47 MB, and the
 services benchmark's 200,000 actors from 269 MB to 50 MB. The core's
-[host-config.md](../tinyactors-core/docs/host-config.md) lists every key;
+[host-config.md](https://github.com/tinyactors-dev/tinyactors/blob/60decec3d392b2740c1e41dd9428c481cee3b079/tinyactors-core/docs/host-config.md) lists every key;
 these matter most:
 
 - **`maxActors`:** every actor, resident or hibernated (a hibernated one
@@ -1241,7 +1246,7 @@ answer.
 
 An address is text, `tinyactors://<system>/#_scxml_<session>` or
 `tinyactors://<system>/@<name>` (the core's
-[protocol.md](../tinyactors-core/docs/protocol.md), "Addresses").
+[protocol.md](https://github.com/tinyactors-dev/tinyactors/blob/60decec3d392b2740c1e41dd9428c481cee3b079/tinyactors-core/docs/protocol.md), "Addresses").
 `tinyactors.Address(text)` holds one as a value, apart from plain text:
 `.system`, `.session` and `.name` give its parts, read by the core's
 parser, so neither you nor the binding parses an address.
@@ -1342,4 +1347,4 @@ uploads `main` as a prerelease.
 
 ## License
 
-MIT, as the repository ([LICENSE](../LICENSE)).
+MIT, as the repository ([LICENSE](LICENSE)).
